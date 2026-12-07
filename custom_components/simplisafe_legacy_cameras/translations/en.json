@@ -1,0 +1,14 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "SimpliSafe Legacy Cameras",
+        "description": "Adds live view and snapshots to SimpliSafe cameras that use SimpliSafe's older media server. It uses the login from the built-in SimpliSafe integration, so there is nothing to enter."
+      }
+    },
+    "abort": {
+      "simplisafe_not_configured": "Set up the built-in SimpliSafe integration first.",
+      "single_instance_allowed": "SimpliSafe Legacy Cameras is already set up."
+    }
+  }
+}

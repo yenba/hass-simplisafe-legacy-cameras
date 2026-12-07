@@ -1,0 +1,43 @@
+"""Constants for SimpliSafe Legacy Cameras."""
+
+from __future__ import annotations
+
+import logging
+from typing import Final
+
+LOGGER = logging.getLogger(__package__)
+
+DOMAIN: Final = "simplisafe_legacy_cameras"
+
+# The built-in Home Assistant integration that owns the SimpliSafe login,
+# the systems and the camera devices.
+SIMPLISAFE_DOMAIN: Final = "simplisafe"
+
+# Cameras report how they stream in camera_settings.admin.webRTCProvider.
+# A missing value or "simplisafe" means the legacy FLV/MJPEG media server,
+# the same rule homebridge-simplisafe3 uses. Other providers ("mist" for
+# LiveKit, "kvs" for Kinesis) are WebRTC and are left to other integrations.
+LEGACY_PROVIDERS: Final = frozenset({None, "", "simplisafe"})
+
+MEDIA_URL_BASE: Final = "https://media.simplisafe.com/v1"
+
+# Width requested from the media server when Home Assistant does not ask for
+# a specific one. 1280 matches simplipy's Camera.video_url() default.
+DEFAULT_WIDTH: Final = 1280
+
+# Snapshot timing, taken from homebridge-simplisafe3's streaming delegate:
+# a fresh snapshot is reused for 60 s, a failed one backs off for 60 s, and a
+# single request gives up after 8 s.
+SNAPSHOT_CACHE_SECONDS: Final = 60
+FAILURE_BACKOFF_SECONDS: Final = 60
+SNAPSHOT_TIMEOUT_SECONDS: Final = 8
+
+# Upper bound on bytes read while looking for one JPEG frame, so a misbehaving
+# response cannot grow memory without limit.
+SNAPSHOT_MAX_BYTES: Final = 8 * 1024 * 1024
+
+# Connection and idle-read timeouts for the live FLV stream.
+STREAM_CONNECT_TIMEOUT_SECONDS: Final = 15
+STREAM_READ_TIMEOUT_SECONDS: Final = 30
+
+STREAM_VIEW_URL: Final = f"/api/{DOMAIN}/stream/{{token}}"

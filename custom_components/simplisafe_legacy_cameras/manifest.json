@@ -1,0 +1,16 @@
+{
+  "domain": "simplisafe_legacy_cameras",
+  "name": "SimpliSafe Legacy Cameras",
+  "after_dependencies": ["go2rtc", "stream"],
+  "codeowners": ["@yenba"],
+  "config_flow": true,
+  "dependencies": ["camera", "http", "simplisafe"],
+  "documentation": "https://github.com/yenba/hass-simplisafe-legacy-cameras",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/yenba/hass-simplisafe-legacy-cameras/issues",
+  "loggers": ["custom_components.simplisafe_legacy_cameras"],
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
