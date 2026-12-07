@@ -27,10 +27,14 @@ from custom_components.simplisafe_legacy_cameras.const import (
     SIMPLISAFE_DOMAIN,
 )
 from custom_components.simplisafe_legacy_cameras.view import LegacyCameraStreamView
-from homeassistant.components.camera import async_get_image
+from homeassistant.components.camera import (
+    CameraWebRTCProvider,
+    async_get_image,
+    async_register_webrtc_provider,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
@@ -298,3 +302,67 @@ async def test_unload(
     data: DomainData = hass.data[DOMAIN]
     assert data.streams.get(path.rsplit("/", 1)[1]) is None
     assert SIMPLISAFE_DOMAIN in hass.config.components
+
+
+class FakeWebRTCProvider(CameraWebRTCProvider):
+    """Stands in for go2rtc: supports any http:// stream source."""
+
+    @property
+    def domain(self) -> str:
+        """Return the provider's domain."""
+        return "fake_go2rtc"
+
+    @callback
+    def async_is_supported(self, stream_source: str) -> bool:
+        """Accept http sources, as go2rtc does."""
+        return stream_source.startswith("http://")
+
+    async def async_handle_async_webrtc_offer(
+        self, camera: Any, offer_sdp: str, session_id: str, send_message: Any
+    ) -> None:
+        """Not needed here."""
+
+    async def async_on_webrtc_candidate(self, session_id: str, candidate: Any) -> None:
+        """Not needed here."""
+
+
+@pytest.fixture
+async def webrtc_provider(hass: HomeAssistant, http: None) -> FakeWebRTCProvider:
+    """Register a fake go2rtc before the cameras are added."""
+    assert await async_setup_component(hass, "camera", {})
+    provider = FakeWebRTCProvider()
+    async_register_webrtc_provider(hass, provider)
+    return provider
+
+
+async def test_webrtc_provider_is_picked(
+    hass: HomeAssistant,
+    webrtc_provider: FakeWebRTCProvider,
+    setup_integration: MockConfigEntry,
+) -> None:
+    """go2rtc gets the camera at startup, so browsers use WebRTC."""
+    assert _entity(hass).webrtc_provider is webrtc_provider
+
+
+@pytest.mark.parametrize(
+    "cameras",
+    [[camera_data(LEGACY_UUID, "Front Door", "simplisafe", status="offline")]],
+)
+async def test_webrtc_provider_after_coming_online(
+    hass: HomeAssistant,
+    webrtc_provider: FakeWebRTCProvider,
+    setup_integration: MockConfigEntry,
+    simplisafe: FakeSimpliSafe,
+) -> None:
+    """A camera that starts offline gets WebRTC once it comes online."""
+    entity = _entity(hass)
+    assert entity.webrtc_provider is None
+
+    simplisafe.system.camera_data[LEGACY_UUID]["status"] = "online"
+    listener = simplisafe.coordinator.async_add_listener.call_args.args[0]
+    listener()
+    await hass.async_block_till_done()
+    assert entity.webrtc_provider is webrtc_provider
+    state = hass.states.get(ENTITY_ID)
+    assert state is not None
+    assert state.state != STATE_UNAVAILABLE

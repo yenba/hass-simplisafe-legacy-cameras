@@ -77,6 +77,6 @@ class LegacyCameraStreamView(HomeAssistantView):
         if not _is_loopback(request.remote):
             LOGGER.debug("Refused a stream request that did not come from loopback")
             raise web.HTTPNotFound
-        if (camera := self._registry.get(token)) is None:
+        if (camera := self._registry.get(token)) is None or camera.hass is None:
             raise web.HTTPNotFound
         return await camera.async_relay_stream(request)

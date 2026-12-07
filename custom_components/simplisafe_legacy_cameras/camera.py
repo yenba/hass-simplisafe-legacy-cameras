@@ -156,7 +156,10 @@ class SimpliSafeLegacyCamera(Camera):
         self._source_entry_id = source_entry_id
         self._system_id = system_id
         self._camera_id = camera_id
-        self._token: str | None = None
+        # Registered now, not in async_added_to_hass: Home Assistant asks for
+        # stream_source() to pick a WebRTC provider (go2rtc) before that runs.
+        self._token: str | None = registry.add(self)
+        self._last_available: bool | None = None
         self._attr_unique_id = f"{camera_id}-legacy-camera"
         self.device_entry = device
 
@@ -191,17 +194,32 @@ class SimpliSafeLegacyCamera(Camera):
         return status == "online"
 
     async def async_added_to_hass(self) -> None:
-        """Register the stream token and follow the built-in integration."""
+        """Follow the built-in integration's updates."""
         await super().async_added_to_hass()
-        self._token = self._registry.add(self)
         self.async_on_remove(self._async_forget_token)
+        self._last_available = self.available
 
         entry = self.hass.config_entries.async_get_entry(self._source_entry_id)
         coordinator = getattr(getattr(entry, "runtime_data", None), "coordinator", None)
         if coordinator is not None:
             self.async_on_remove(
-                coordinator.async_add_listener(self.async_write_ha_state)
+                coordinator.async_add_listener(self._async_handle_update)
             )
+
+    @callback
+    def _async_handle_update(self) -> None:
+        """Write state, and re-pick the WebRTC provider when availability changes.
+
+        A camera that was offline had no stream source, so no provider was
+        chosen for it; one is chosen once it comes online.
+        """
+        available = self.available
+        if available != self._last_available:
+            self._last_available = available
+            # async_refresh_providers also writes the state.
+            self.hass.async_create_task(self.async_refresh_providers())
+            return
+        self.async_write_ha_state()
 
     @callback
     def _async_forget_token(self) -> None:
