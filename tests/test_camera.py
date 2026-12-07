@@ -38,6 +38,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
+from . import flv
 from .conftest import (
     FAKE_ACCESS_TOKEN,
     LEGACY_UUID,
@@ -134,14 +135,14 @@ async def test_relay_streams_bytes(
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
     """The relay sends the media server's bytes with the account's token."""
-    aioclient_mock.get(FLV_URL, content=b"FLV\x01fake-video-bytes")
+    aioclient_mock.get(FLV_URL, content=flv.STREAM)
     path = await _stream_path(hass)
 
     client = await hass_client_no_auth()
     response = await client.get(path)
     assert response.status == HTTPStatus.OK
     assert response.headers["Content-Type"] == "video/x-flv"
-    assert await response.read() == b"FLV\x01fake-video-bytes"
+    assert await response.read() == flv.STREAM
 
     _, url, _, headers = aioclient_mock.mock_calls[-1]
     assert url.query["audioEncoding"] == "AAC"
@@ -188,7 +189,7 @@ async def test_relay_refreshes_login_once(
 
     async def _respond(method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
         return AiohttpClientMockResponse(
-            method, url, status=next(responses), response=b"FLV"
+            method, url, status=next(responses), response=flv.STREAM
         )
 
     aioclient_mock.get(FLV_URL, side_effect=_respond)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
-from aiohttp import ClientError, web
+from aiohttp import ClientResponse, web
 from simplipy.api import API
 from simplipy.device.camera import Camera as SimplipyCamera
 from simplipy.system import SystemStates
@@ -37,6 +37,7 @@ from .media import (
     async_open_media,
     flv_url,
 )
+from .relay import SharedFlvStream
 from .view import StreamRegistry
 
 _HOME_STATES = {SystemStates.HOME, SystemStates.HOME_COUNT}
@@ -167,6 +168,8 @@ class SimpliSafeLegacyCamera(Camera):
         self._snapshot_at = 0.0
         self._retry_after = 0.0
         self._snapshot_lock = asyncio.Lock()
+        self._shared = SharedFlvStream("a camera", self._async_open_flv)
+        self._viewer_count = 0
 
     @callback
     def _async_target(self) -> _Target | None:
@@ -197,6 +200,8 @@ class SimpliSafeLegacyCamera(Camera):
         """Follow the built-in integration's updates."""
         await super().async_added_to_hass()
         self.async_on_remove(self._async_forget_token)
+        self.async_on_remove(self._shared.close)
+        self._shared.name = self.entity_id
         self._last_available = self.available
 
         entry = self.hass.config_entries.async_get_entry(self._source_entry_id)
@@ -245,42 +250,72 @@ class SimpliSafeLegacyCamera(Camera):
         path = STREAM_VIEW_URL.format(token=self._token)
         return f"{self._local_base_url()}{path}"
 
-    async def async_relay_stream(self, request: web.Request) -> web.StreamResponse:
-        """Copy the camera's FLV stream to a local consumer."""
-        if time.monotonic() < self._retry_after:
-            raise web.HTTPServiceUnavailable
+    async def _async_open_flv(self) -> ClientResponse:
+        """Connect to the camera's FLV stream on SimpliSafe's media server."""
         if (target := self._async_target()) is None:
-            raise web.HTTPServiceUnavailable
-
-        session = async_get_clientsession(self.hass)
+            raise MediaError("The camera is not available")
         try:
-            upstream = await async_open_media(
-                session,
+            return await async_open_media(
+                async_get_clientsession(self.hass),
                 target.api,
                 flv_url(self._camera_id, DEFAULT_WIDTH),
                 STREAM_TIMEOUT,
             )
         except MediaError as err:
             self._note_failure(err)
+            raise
+
+    async def async_relay_stream(self, request: web.Request) -> web.StreamResponse:
+        """Copy the camera's FLV stream to a local consumer.
+
+        Consumers watching at the same time share one SimpliSafe connection.
+        """
+        if time.monotonic() < self._retry_after:
+            raise web.HTTPServiceUnavailable
+        if self._async_target() is None:
+            raise web.HTTPServiceUnavailable
+
+        shared = self._shared.connected
+        try:
+            subscriber = await self._shared.async_subscribe()
+        except MediaError as err:
             LOGGER.warning("Could not start the stream for %s: %s", self.entity_id, err)
             raise web.HTTPBadGateway from err
 
-        LOGGER.debug("Relaying the stream for %s", self.entity_id)
+        self._viewer_count += 1
+        viewer = self._viewer_count
+        LOGGER.debug(
+            "Viewer %s of %s (%s) joined %s",
+            viewer,
+            self.entity_id,
+            request.headers.get("User-Agent", "an unknown client"),
+            "a shared stream" if shared else "a new stream",
+        )
+        started = time.monotonic()
         response = web.StreamResponse(
             headers={"Content-Type": "video/x-flv", "Cache-Control": "no-store"}
         )
+        reason = None
         try:
             await response.prepare(request)
-            async for chunk in upstream.content.iter_any():
-                await response.write(chunk)
-        except (ClientError, TimeoutError) as err:
-            LOGGER.debug(
-                "The stream for %s ended: %s", self.entity_id, type(err).__name__
-            )
+            async for data in subscriber:
+                await response.write(data)
+            reason = subscriber.end_reason
         except ConnectionResetError:
-            LOGGER.debug("The viewer of %s disconnected", self.entity_id)
+            # Includes aiohttp's ClientConnectionResetError from write().
+            reason = "the viewer disconnected"
+        except asyncio.CancelledError:
+            reason = "the viewer disconnected"
+            raise
         finally:
-            upstream.close()
+            self._shared.unsubscribe(subscriber)
+            LOGGER.debug(
+                "Viewer %s of %s left after %.0f s: %s",
+                viewer,
+                self.entity_id,
+                time.monotonic() - started,
+                reason,
+            )
         return response
 
     def _note_failure(self, err: MediaError) -> None:
