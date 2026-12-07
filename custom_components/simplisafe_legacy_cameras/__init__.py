@@ -8,6 +8,8 @@ Home Assistant's built-in SimpliSafe integration.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
+import weakref
 
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
@@ -34,13 +36,24 @@ class DomainData:
 
 
 @callback
-def _simplisafe_fingerprint(hass: HomeAssistant) -> frozenset[tuple[str, int]]:
-    """Identify the currently loaded SimpliSafe entries and their data."""
+def _simplisafe_fingerprint(hass: HomeAssistant) -> frozenset[tuple[str, Any]]:
+    """Identify the currently loaded SimpliSafe entries and their data.
+
+    Weak references compare by identity once their object is gone, so a new
+    data object never matches an old one, unlike id(), which can be reused.
+    """
     return frozenset(
-        (entry.entry_id, id(getattr(entry, "runtime_data", None)))
+        (entry.entry_id, _ref(getattr(entry, "runtime_data", None)))
         for entry in hass.config_entries.async_entries(SIMPLISAFE_DOMAIN)
         if entry.state is ConfigEntryState.LOADED
     )
+
+
+def _ref(value: Any) -> Any:
+    try:
+        return weakref.ref(value)
+    except TypeError:
+        return id(value)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

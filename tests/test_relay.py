@@ -276,3 +276,42 @@ async def test_close_ends_everyone() -> None:
     await _settle()
     assert [data async for data in subscriber] == []
     assert opener.upstreams[0].closed
+
+
+async def test_close_while_connecting_is_an_error() -> None:
+    """Consumers waiting for a connection get an error when the camera goes."""
+    opener = Opener()
+    opener.gate.clear()
+    shared = SharedFlvStream("test", opener)
+    task = asyncio.create_task(shared.async_subscribe())
+    await _settle()
+    shared.close()
+    with pytest.raises(MediaError):
+        await task
+    opener.gate.set()
+    await _settle()
+    assert opener.upstreams == []
+
+
+def test_reader_rejects_huge_tags() -> None:
+    """A tag claiming to be huge ends the stream instead of filling memory."""
+    huge = bytes([9]) + (relay.MAX_TAG_BYTES + 1).to_bytes(3) + bytes(7)
+    with pytest.raises(FlvError):
+        FlvTagReader().feed(flv.HEADER + huge)
+
+
+async def test_consumer_dropped_by_queued_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A consumer is also dropped once too many bytes wait for it."""
+    monkeypatch.setattr(relay, "MAX_QUEUED_BYTES", len(flv.START) + 1)
+    opener = Opener()
+    shared = SharedFlvStream("test", opener)
+    slow = await shared.async_subscribe()
+    upstream = opener.upstreams[0]
+    upstream.chunks.put_nowait(flv.START + flv.keyframe(0))
+    await _settle()
+    assert [data async for data in slow] == []
+    assert slow.end_reason == "the viewer fell too far behind"
+    await _settle()
+    assert upstream.closed

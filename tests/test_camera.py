@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from http import HTTPStatus
 import re
+import time
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -26,12 +29,14 @@ from custom_components.simplisafe_legacy_cameras.const import (
     DOMAIN,
     SIMPLISAFE_DOMAIN,
 )
+from custom_components.simplisafe_legacy_cameras.relay import Subscriber
 from custom_components.simplisafe_legacy_cameras.view import LegacyCameraStreamView
 from homeassistant.components.camera import (
     CameraWebRTCProvider,
     async_get_image,
     async_register_webrtc_provider,
 )
+from homeassistant.components.stream import redact_credentials
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
@@ -53,6 +58,16 @@ MJPEG_URL = re.compile(rf"https://media\.simplisafe\.com/v1/{LEGACY_UUID}/mjpg")
 FLV_URL = re.compile(rf"https://media\.simplisafe\.com/v1/{LEGACY_UUID}/flv")
 
 
+def _request(
+    path: str, peer: str, headers: dict[str, str] | None = None
+) -> web.Request:
+    transport = MagicMock()
+    transport.get_extra_info.side_effect = lambda name, default=None: (
+        (peer, 12345) if name == "peername" else default
+    )
+    return make_mocked_request("GET", path, headers=headers, transport=transport)
+
+
 def _entity(hass: HomeAssistant) -> SimpliSafeLegacyCamera:
     component = hass.data["camera"]
     entity = component.get_entity(ENTITY_ID)
@@ -65,7 +80,11 @@ async def _stream_path(hass: HomeAssistant) -> str:
     assert source is not None
     url = URL(source)
     assert url.host == "127.0.0.1"
-    return url.path
+    return url.path_qs
+
+
+async def _token(hass: HomeAssistant) -> str:
+    return URL(await _stream_path(hass)).query["auth"]
 
 
 @pytest.fixture
@@ -169,11 +188,51 @@ async def test_relay_rejects_remote_clients(
     """Only loopback requests are served, even with a valid token."""
     data: DomainData = hass.data[DOMAIN]
     view = LegacyCameraStreamView(data.streams)
-    token = (await _stream_path(hass)).rsplit("/", 1)[1]
-    request = MagicMock(remote="192.0.2.10")
-    with pytest.raises(Exception) as err:
-        await view.get(request, token)
-    assert getattr(err.value, "status", None) == HTTPStatus.NOT_FOUND
+    path = await _stream_path(hass)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(_request(path, "192.0.2.10"))
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded", "X-Real-IP"])
+async def test_relay_rejects_proxied_requests(
+    hass: HomeAssistant, http: None, setup_integration: MockConfigEntry, header: str
+) -> None:
+    """A request a proxy forwarded is refused even when the proxy is local.
+
+    Home Assistant trusts X-Forwarded-For from trusted proxies, so the
+    address it reports could be chosen by the client.
+    """
+    data: DomainData = hass.data[DOMAIN]
+    view = LegacyCameraStreamView(data.streams)
+    path = await _stream_path(hass)
+    with pytest.raises(web.HTTPNotFound):
+        await view.get(_request(path, "127.0.0.1", {header: "127.0.0.1"}))
+
+
+async def test_token_is_hidden_in_stream_logs(
+    hass: HomeAssistant, http: None, setup_integration: MockConfigEntry
+) -> None:
+    """Home Assistant's stream logs redact the token from the URL."""
+    source = await _entity(hass).stream_source()
+    assert source is not None
+    assert await _token(hass) not in redact_credentials(source)
+
+
+async def test_open_stream_can_be_joined_during_backoff(
+    hass: HomeAssistant, http: None, setup_integration: MockConfigEntry
+) -> None:
+    """A failed snapshot does not stop viewers joining a stream already open."""
+    entity = _entity(hass)
+    entity._retry_after = time.monotonic() + 60
+    subscriber = Subscriber()
+    subscriber.end("test")
+    shared = MagicMock(connected=True)
+    shared.async_subscribe = AsyncMock(return_value=subscriber)
+    entity._shared = shared
+    request = _request(await _stream_path(hass), "127.0.0.1")
+    with patch.object(web.StreamResponse, "prepare", AsyncMock()):
+        await entity.async_relay_stream(request)
+    shared.async_subscribe.assert_awaited_once()
 
 
 async def test_relay_refreshes_login_once(
@@ -297,11 +356,11 @@ async def test_unload(
     hass: HomeAssistant, http: None, setup_integration: MockConfigEntry
 ) -> None:
     """The integration unloads and forgets its stream tokens."""
-    path = await _stream_path(hass)
+    token = await _token(hass)
     assert await hass.config_entries.async_unload(setup_integration.entry_id)
     await hass.async_block_till_done()
     data: DomainData = hass.data[DOMAIN]
-    assert data.streams.get(path.rsplit("/", 1)[1]) is None
+    assert data.streams.get(token) is None
     assert SIMPLISAFE_DOMAIN in hass.config.components
 
 

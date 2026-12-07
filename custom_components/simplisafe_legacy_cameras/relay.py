@@ -23,6 +23,7 @@ import time
 from aiohttp import ClientError, ClientResponse
 
 from .const import LOGGER
+from .media import MediaError
 
 _TAG_HEADER_SIZE = 11
 _PREVIOUS_TAG_SIZE = 4
@@ -35,9 +36,15 @@ _AVC_CODECS = {7, 12}  # H.264, H.265 (as some FLV muxers write it)
 # Largest FLV header this accepts; the format's own is 9 bytes.
 _MAX_HEADER_SIZE = 64
 
-# Tags a consumer may fall behind by before it is dropped, so one stuck
-# consumer cannot grow memory without limit or hold up the others.
+# Largest tag accepted. Video frames from these cameras are far smaller; a
+# larger size means the data is not a real stream.
+MAX_TAG_BYTES = 8 * 1024 * 1024
+
+# How far a consumer may fall behind, in tags and bytes, before it is
+# dropped, so one stuck consumer cannot grow memory without limit or hold up
+# the others.
 MAX_QUEUED_TAGS = 1024
+MAX_QUEUED_BYTES = 32 * 1024 * 1024
 
 
 class FlvError(Exception):
@@ -113,6 +120,8 @@ class FlvTagReader:
 
         while len(self._buffer) >= _TAG_HEADER_SIZE:
             size = int.from_bytes(self._buffer[1:4])
+            if size > MAX_TAG_BYTES:
+                raise FlvError("The stream has an FLV tag that is too large")
             end = _TAG_HEADER_SIZE + size + _PREVIOUS_TAG_SIZE
             if len(self._buffer) < end:
                 break
@@ -131,23 +140,27 @@ class Subscriber:
         default_factory=lambda: asyncio.Queue(MAX_QUEUED_TAGS)
     )
     started: bool = False
+    queued_bytes: int = 0
     end_reason: str = "the media server closed the stream"
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         """Yield the bytes to send, until the stream ends."""
         while (data := await self.queue.get()) is not None:
+            self.queued_bytes -= len(data)
             yield data
 
-    def end(self, reason: str) -> None:
-        """Stop this consumer's stream after what is already queued."""
+    def end(self, reason: str, *, discard: bool = False) -> None:
+        """Stop this consumer's stream.
+
+        What is already queued is still sent, unless discard is set or there
+        is no room left to mark the end.
+        """
         self.end_reason = reason
-        try:
-            self.queue.put_nowait(None)
-        except asyncio.QueueFull:
-            # It is too far behind anyway; drop what it has not read.
+        if discard or self.queue.full():
             while not self.queue.empty():
                 self.queue.get_nowait()
-            self.queue.put_nowait(None)
+            self.queued_bytes = 0
+        self.queue.put_nowait(None)
 
 
 class _Run:
@@ -193,11 +206,14 @@ class _Run:
         if subscriber not in self.subscribers:
             return
         try:
+            if subscriber.queued_bytes + len(data) > MAX_QUEUED_BYTES:
+                raise asyncio.QueueFull
             subscriber.queue.put_nowait(data)
+            subscriber.queued_bytes += len(data)
         except asyncio.QueueFull:
             LOGGER.debug("A consumer of %s fell too far behind", self.name)
             self.subscribers.discard(subscriber)
-            subscriber.end("the viewer fell too far behind")
+            subscriber.end("the viewer fell too far behind", discard=True)
 
     def end_all(self, reason: str) -> None:
         """End every consumer's stream."""
@@ -256,6 +272,11 @@ class SharedFlvStream:
     def close(self) -> None:
         """Close the connection and end every consumer's stream."""
         if (run := self._run) is not None:
+            if not run.ready.done():
+                # Consumers still waiting for the connection get an error,
+                # not a cancellation they did not ask for.
+                run.ready.set_exception(MediaError("The camera was removed"))
+                run.ready.exception()
             run.end_all("the camera was removed")
             self._stop(run)
 
@@ -270,7 +291,8 @@ class SharedFlvStream:
         try:
             upstream = await self._open_upstream()
         except asyncio.CancelledError:
-            run.ready.cancel()
+            if not run.ready.done():
+                run.ready.cancel()
             raise
         except Exception as err:  # Passed on to the consumers.
             run.ready.set_exception(err)
@@ -302,6 +324,9 @@ class SharedFlvStream:
             reason = str(err)
         except (ClientError, TimeoutError) as err:
             reason = f"the media server stream failed ({type(err).__name__})"
+        except Exception as err:
+            LOGGER.exception("Unexpected error in the stream for %s", self.name)
+            reason = f"an unexpected error ({type(err).__name__})"
         finally:
             upstream.close()
             if self._run is run:

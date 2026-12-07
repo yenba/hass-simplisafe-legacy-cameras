@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 from aiohttp import ClientResponse, web
 from simplipy.api import API
@@ -28,6 +29,8 @@ from .const import (
     LOGGER,
     SIMPLISAFE_DOMAIN,
     SNAPSHOT_CACHE_SECONDS,
+    STREAM_QUERY_KEY,
+    STREAM_READ_TIMEOUT_SECONDS,
     STREAM_VIEW_URL,
 )
 from .media import (
@@ -82,6 +85,12 @@ def simplisafe_api(runtime: Any) -> API | None:
     return api if isinstance(api, API) else None
 
 
+def simplisafe_systems(runtime: Any) -> dict[Any, Any]:
+    """Return the built-in integration's systems, or nothing if they moved."""
+    systems = getattr(runtime, "systems", None)
+    return systems if isinstance(systems, dict) else {}
+
+
 @dataclass(slots=True)
 class _Target:
     """What one request needs: the login and the camera."""
@@ -109,7 +118,7 @@ async def async_setup_entry(
                 "its cameras were skipped"
             )
             continue
-        for system_id, system in runtime.systems.items():
+        for system_id, system in simplisafe_systems(runtime).items():
             if not isinstance(system, SystemV3):
                 continue
             for camera_id, camera in system.cameras.items():
@@ -157,9 +166,7 @@ class SimpliSafeLegacyCamera(Camera):
         self._source_entry_id = source_entry_id
         self._system_id = system_id
         self._camera_id = camera_id
-        # Registered now, not in async_added_to_hass: Home Assistant asks for
-        # stream_source() to pick a WebRTC provider (go2rtc) before that runs.
-        self._token: str | None = registry.add(self)
+        self._token: str | None = None
         self._last_available: bool | None = None
         self._attr_unique_id = f"{camera_id}-legacy-camera"
         self.device_entry = device
@@ -180,7 +187,7 @@ class SimpliSafeLegacyCamera(Camera):
         runtime = getattr(entry, "runtime_data", None)
         if runtime is None or (api := simplisafe_api(runtime)) is None:
             return None
-        system = runtime.systems.get(self._system_id)
+        system = simplisafe_systems(runtime).get(self._system_id)
         if not isinstance(system, SystemV3):
             return None
         camera = system.cameras.get(self._camera_id)
@@ -196,11 +203,22 @@ class SimpliSafeLegacyCamera(Camera):
         status = target.system.camera_data.get(self._camera_id, {}).get("status")
         return status == "online"
 
+    async def async_internal_added_to_hass(self) -> None:
+        """Give the camera its stream token.
+
+        This runs before the camera's own setup, which asks stream_source()
+        to pick a WebRTC provider (go2rtc). An entity that is never added
+        (for example a disabled one) never gets a token.
+        """
+        if self._token is None:
+            self._token = self._registry.add(self)
+        self.async_on_remove(self._async_forget_token)
+        self.async_on_remove(self._shared.close)
+        await super().async_internal_added_to_hass()
+
     async def async_added_to_hass(self) -> None:
         """Follow the built-in integration's updates."""
         await super().async_added_to_hass()
-        self.async_on_remove(self._async_forget_token)
-        self.async_on_remove(self._shared.close)
         self._shared.name = self.entity_id
         self._last_available = self.available
 
@@ -247,8 +265,8 @@ class SimpliSafeLegacyCamera(Camera):
         if self.hass.config.api is not None and self.hass.config.api.use_ssl:
             # The certificate will not be for 127.0.0.1.
             self.stream_options["verify_ssl"] = False
-        path = STREAM_VIEW_URL.format(token=self._token)
-        return f"{self._local_base_url()}{path}"
+        query = urlencode({STREAM_QUERY_KEY: self._token})
+        return f"{self._local_base_url()}{STREAM_VIEW_URL}?{query}"
 
     async def _async_open_flv(self) -> ClientResponse:
         """Connect to the camera's FLV stream on SimpliSafe's media server."""
@@ -270,16 +288,23 @@ class SimpliSafeLegacyCamera(Camera):
 
         Consumers watching at the same time share one SimpliSafe connection.
         """
-        if time.monotonic() < self._retry_after:
-            raise web.HTTPServiceUnavailable
         if self._async_target() is None:
             raise web.HTTPServiceUnavailable
-
         shared = self._shared.connected
+        # After a failure, wait before asking SimpliSafe again, but anyone may
+        # join a stream that is already open.
+        if not shared and time.monotonic() < self._retry_after:
+            raise web.HTTPServiceUnavailable
+
         try:
             subscriber = await self._shared.async_subscribe()
         except MediaError as err:
             LOGGER.warning("Could not start the stream for %s: %s", self.entity_id, err)
+            raise web.HTTPBadGateway from err
+        except Exception as err:
+            LOGGER.exception(
+                "Unexpected error starting the stream for %s", self.entity_id
+            )
             raise web.HTTPBadGateway from err
 
         self._viewer_count += 1
@@ -299,8 +324,11 @@ class SimpliSafeLegacyCamera(Camera):
         try:
             await response.prepare(request)
             async for data in subscriber:
-                await response.write(data)
+                async with asyncio.timeout(STREAM_READ_TIMEOUT_SECONDS):
+                    await response.write(data)
             reason = subscriber.end_reason
+        except TimeoutError:
+            reason = "the viewer stopped reading"
         except ConnectionResetError:
             # Includes aiohttp's ClientConnectionResetError from write().
             reason = "the viewer disconnected"

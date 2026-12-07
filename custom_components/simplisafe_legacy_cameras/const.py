@@ -40,4 +40,6 @@ SNAPSHOT_MAX_BYTES: Final = 8 * 1024 * 1024
 STREAM_CONNECT_TIMEOUT_SECONDS: Final = 15
 STREAM_READ_TIMEOUT_SECONDS: Final = 30
 
-STREAM_VIEW_URL: Final = f"/api/{DOMAIN}/stream/{{token}}"
+STREAM_VIEW_URL: Final = f"/api/{DOMAIN}/stream"
+# Home Assistant hides this query parameter when it logs a stream's URL.
+STREAM_QUERY_KEY: Final = "auth"

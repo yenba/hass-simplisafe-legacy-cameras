@@ -77,6 +77,11 @@ async def async_open_media(
     The caller must release the returned response.
     """
     for attempt in range(2):
+        if not api.access_token:
+            if attempt == 0:
+                await _async_refresh_token(api)
+                continue
+            raise MediaError("Not logged in to SimpliSafe", 401)
         try:
             response = await session.get(
                 url,

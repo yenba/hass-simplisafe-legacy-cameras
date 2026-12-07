@@ -17,20 +17,37 @@ from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
 
-from .const import DOMAIN, LOGGER, STREAM_VIEW_URL
+from .const import DOMAIN, LOGGER, STREAM_QUERY_KEY, STREAM_VIEW_URL
+
+# Headers a proxy adds. go2rtc and the stream worker never send them, so a
+# request that has one came through a proxy and is refused.
+_PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
 
 if TYPE_CHECKING:
     from .camera import SimpliSafeLegacyCamera
 
 
 def _is_loopback(remote: str | None) -> bool:
-    """Return whether the request came from this machine."""
+    """Return whether an address is this machine's."""
     if not remote:
         return False
     try:
         return ip_address(remote).is_loopback
     except ValueError:
         return False
+
+
+def is_local_request(request: web.Request) -> bool:
+    """Return whether a request came straight from this machine.
+
+    request.remote is not used: Home Assistant replaces it with the client a
+    trusted proxy names in X-Forwarded-For, which that client can choose.
+    """
+    if any(header in request.headers for header in _PROXY_HEADERS):
+        return False
+    transport = request.transport
+    peer = transport.get_extra_info("peername") if transport is not None else None
+    return isinstance(peer, tuple) and _is_loopback(str(peer[0]))
 
 
 class StreamRegistry:
@@ -72,11 +89,12 @@ class LegacyCameraStreamView(HomeAssistantView):
         """Initialize."""
         self._registry = registry
 
-    async def get(self, request: web.Request, token: str) -> web.StreamResponse:
+    async def get(self, request: web.Request) -> web.StreamResponse:
         """Relay the stream."""
-        if not _is_loopback(request.remote):
+        if not is_local_request(request):
             LOGGER.debug("Refused a stream request that did not come from loopback")
             raise web.HTTPNotFound
+        token = request.query.get(STREAM_QUERY_KEY, "")
         if (camera := self._registry.get(token)) is None or camera.hass is None:
             raise web.HTTPNotFound
         return await camera.async_relay_stream(request)
