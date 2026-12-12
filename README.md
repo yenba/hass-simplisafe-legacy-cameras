@@ -58,8 +58,9 @@ integration adds the picture that SimpliSafe saves with each event:
 - A "Last motion" image entity on each camera, and a "Last ring" image entity
   on each doorbell. SimpliSafe needs 20 to 60 seconds to save a picture, so
   the image changes about that long after the event.
-- SimpliSafe saves these pictures at 320×180. The integration also asks for a
-  wider copy and keeps the widest picture that it gets.
+- SimpliSafe sends these pictures at 320×180 unless asked for a size. The
+  integration asks for 1280 wide (1280×720 on a Video Doorbell Pro) and keeps
+  the smaller picture only if that fails.
 - If you turn it on, the integration keeps every picture in the media folder of
   Home Assistant for the number of days that you choose. See
   [Event pictures and timeline](#event-pictures-and-timeline).

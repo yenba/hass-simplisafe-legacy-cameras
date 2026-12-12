@@ -22,7 +22,7 @@ from custom_components.simplisafe_legacy_cameras.image import (
     SimpliSafeEventPicture,
     is_simplisafe_url,
     jpeg_size,
-    sized_picture_urls,
+    sized_picture_url,
 )
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
@@ -270,36 +270,47 @@ def test_jpeg_size() -> None:
     assert jpeg_size(b"\xff\xd8") is None
 
 
-def test_sized_picture_urls() -> None:
+def test_sized_picture_url() -> None:
     """Width is added to the query, and a link template is dropped."""
     base = "https://media.simplisafe.com/v1/cam/snapshot"
-    assert sized_picture_urls(f"{base}?ts=5", 1280) == [
-        ("width", f"{base}?ts=5&width=1280"),
-        ("x", f"{base}?ts=5&x=1280"),
-    ]
-    assert sized_picture_urls(f"{base}?ts=5{{&width}}", 640)[0] == (
-        "width",
-        f"{base}?ts=5&width=640",
+    assert sized_picture_url(f"{base}?ts=5", 1280) == f"{base}?ts=5&width=1280"
+    assert sized_picture_url(f"{base}?ts=5{{&width}}", 640) == (
+        f"{base}?ts=5&width=640"
     )
-    assert [name for name, _ in sized_picture_urls(f"{base}?x=9", 640)] == ["width"]
+    assert sized_picture_url(f"{base}?width=9", 640) is None
 
 
-async def test_widest_picture_is_kept(
+async def test_wider_picture_is_kept(
     hass: HomeAssistant,
     setup_integration: MockConfigEntry,
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
-    """A wider copy replaces the default picture; a failed one is skipped."""
+    """A wider copy replaces the default picture."""
     wide = sized_jpeg(1280, 720)
-    aioclient_mock.get(f"{PICTURE_URL}?width=1280", status=400)
-    aioclient_mock.get(f"{PICTURE_URL}?x=1280", content=wide)
+    aioclient_mock.get(f"{PICTURE_URL}?width=1280", content=wide)
     aioclient_mock.get(PICTURE_URL, content=sized_jpeg(320, 180))
     await _send(hass, make_event())
 
     entity = _entity(hass, MOTION_ID)
     assert await entity.async_image() == wide
-    assert entity._url == f"{PICTURE_URL}?x=1280"
-    assert aioclient_mock.call_count == 3
+    assert entity._url == f"{PICTURE_URL}?width=1280"
+    assert aioclient_mock.call_count == 2
+
+
+async def test_default_picture_kept_when_wider_fails(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """When the wider copy fails, the default picture stays."""
+    small = sized_jpeg(320, 180)
+    aioclient_mock.get(f"{PICTURE_URL}?width=1280", status=400)
+    aioclient_mock.get(PICTURE_URL, content=small)
+    await _send(hass, make_event())
+
+    entity = _entity(hass, MOTION_ID)
+    assert await entity.async_image() == small
+    assert entity._url == PICTURE_URL
 
 
 async def test_default_picture_kept_when_not_wider(

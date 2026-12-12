@@ -42,11 +42,9 @@ _JPEG_START = b"\xff\xd8"
 # An RFC 6570 expression such as "{&width}" in a templated SimpliSafe link.
 _URL_TEMPLATE = re.compile(r"\{[^}]*\}")
 
-# Query names that may ask SimpliSafe for a wider picture. The event's link
-# template names "width"; the same media server takes "x" for live video.
-# Neither is documented for event pictures, so each is tried and the widest
-# picture that comes back is kept.
-_WIDTH_PARAMS = ("width", "x")
+# The event's link template names "width". SimpliSafe sends 320x180 without
+# it and 1280x720 with width=1280 (seen on a Video Doorbell Pro).
+_WIDTH_PARAM = "width"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,17 +89,14 @@ def event_image_url(event: WebsocketEvent) -> str | None:
     return url if isinstance(url, str) and url else None
 
 
-def sized_picture_urls(url: str, width: int) -> list[tuple[str, str]]:
-    """Return (query name, link) pairs that ask for a picture `width` wide."""
+def sized_picture_url(url: str, width: int) -> str | None:
+    """Return the link that asks for a picture `width` wide, if it can be made."""
     parts = urlsplit(_URL_TEMPLATE.sub("", url))
     query = parse_qsl(parts.query, keep_blank_values=True)
-    sized = []
-    for name in _WIDTH_PARAMS:
-        if any(key == name for key, _ in query):
-            continue
-        new_query = urlencode([*query, (name, str(width))])
-        sized.append((name, urlunsplit(parts._replace(query=new_query))))
-    return sized
+    if any(key == _WIDTH_PARAM for key, _ in query):
+        return None
+    new_query = urlencode([*query, (_WIDTH_PARAM, str(width))])
+    return urlunsplit(parts._replace(query=new_query))
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
@@ -305,23 +300,25 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
             LOGGER.warning("Could not keep the picture for %s: %s", self.entity_id, err)
 
     async def _async_widest(self, url: str, image: bytes) -> tuple[str, bytes]:
-        """Ask for a wider copy of a picture that is ready; keep the widest."""
-        best_size = jpeg_size(image)
-        LOGGER.debug("Picture for %s is %s by default", self.entity_id, best_size)
-        for name, sized_url in sized_picture_urls(url, DEFAULT_WIDTH):
-            try:
-                sized_image = await self._async_download(sized_url)
-            except MediaError as err:
-                LOGGER.debug(
-                    "No wider picture for %s with %s: %s", self.entity_id, name, err
-                )
-                continue
-            size = jpeg_size(sized_image)
-            LOGGER.debug(
-                "Picture for %s is %s when asked with %s", self.entity_id, size, name
-            )
-            if size and (best_size is None or size[0] > best_size[0]):
-                url, image, best_size = sized_url, sized_image, size
+        """Ask for a wider copy of a picture that is ready; keep the wider one."""
+        if (sized_url := sized_picture_url(url, DEFAULT_WIDTH)) is None:
+            return url, image
+        size = jpeg_size(image)
+        try:
+            sized_image = await self._async_download(sized_url)
+        except MediaError as err:
+            LOGGER.debug("No wider picture for %s: %s", self.entity_id, err)
+            return url, image
+        sized_size = jpeg_size(sized_image)
+        LOGGER.debug(
+            "Picture for %s is %s by default and %s when asked for %s wide",
+            self.entity_id,
+            size,
+            sized_size,
+            DEFAULT_WIDTH,
+        )
+        if sized_size and (size is None or sized_size[0] > size[0]):
+            return sized_url, sized_image
         return url, image
 
     async def _async_download(self, url: str) -> bytes:
