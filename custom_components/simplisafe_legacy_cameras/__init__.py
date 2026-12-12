@@ -24,7 +24,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .const import DOMAIN, SIMPLISAFE_DOMAIN
 from .view import LegacyCameraStreamView, StreamRegistry
 
-PLATFORMS = [Platform.CAMERA]
+PLATFORMS = [Platform.CAMERA, Platform.IMAGE]
 
 
 @dataclass

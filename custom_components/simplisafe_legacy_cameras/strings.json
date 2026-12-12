@@ -10,5 +10,15 @@
       "simplisafe_not_configured": "Set up the built-in SimpliSafe integration first.",
       "single_instance_allowed": "SimpliSafe Legacy Cameras is already set up."
     }
+  },
+  "entity": {
+    "image": {
+      "last_motion": {
+        "name": "Last motion"
+      },
+      "last_ring": {
+        "name": "Last ring"
+      }
+    }
   }
 }

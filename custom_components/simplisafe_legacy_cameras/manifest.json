@@ -4,7 +4,7 @@
   "after_dependencies": ["go2rtc", "stream"],
   "codeowners": ["@yenba"],
   "config_flow": true,
-  "dependencies": ["camera", "http", "simplisafe"],
+  "dependencies": ["camera", "http", "image", "simplisafe"],
   "documentation": "https://github.com/yenba/hass-simplisafe-legacy-cameras",
   "integration_type": "service",
   "iot_class": "cloud_polling",

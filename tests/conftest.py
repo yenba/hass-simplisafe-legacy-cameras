@@ -46,6 +46,7 @@ def camera_data(
         admin["webRTCProvider"] = provider
     return {
         "uuid": uuid,
+        "serial": f"ws{uuid[-4:]}",
         "model": model,
         "status": status,
         "cameraSettings": {
@@ -124,13 +125,10 @@ def simplisafe_entry(
     yield entry
 
 
-@pytest.fixture
-async def setup_integration(
-    hass: HomeAssistant, simplisafe_entry: MockConfigEntry
-) -> MockConfigEntry:
-    """Set up this integration on top of the fake built-in entry."""
-    # The real built-in integration would reach SimpliSafe's cloud; the
-    # entry above is already marked loaded, so its setup is stubbed out.
+async def async_setup_this_integration(hass: HomeAssistant) -> MockConfigEntry:
+    """Set up this integration on top of a fake built-in entry."""
+    # The real built-in integration would reach SimpliSafe's cloud; its
+    # entry is already marked loaded, so its setup is stubbed out.
     with patch("homeassistant.components.simplisafe.async_setup", return_value=True):
         hass.config.components.add(SIMPLISAFE_DOMAIN)
         entry = MockConfigEntry(domain=DOMAIN, data={})
@@ -138,3 +136,11 @@ async def setup_integration(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return entry
+
+
+@pytest.fixture
+async def setup_integration(
+    hass: HomeAssistant, simplisafe_entry: MockConfigEntry
+) -> MockConfigEntry:
+    """Set up this integration on top of the fake built-in entry."""
+    return await async_setup_this_integration(hass)

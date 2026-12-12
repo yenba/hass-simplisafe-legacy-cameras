@@ -43,3 +43,11 @@ STREAM_READ_TIMEOUT_SECONDS: Final = 30
 STREAM_VIEW_URL: Final = f"/api/{DOMAIN}/stream"
 # Home Assistant hides this query parameter when it logs a stream's URL.
 STREAM_QUERY_KEY: Final = "auth"
+
+# The built-in integration sends each SimpliSafe event to this dispatcher
+# topic, one per system (DISPATCHER_TOPIC_WEBSOCKET_EVENT in its const.py).
+SIMPLISAFE_EVENT_TOPIC: Final = "simplisafe_websocket_event_{0}"
+
+# SimpliSafe may still be saving an event's picture when the event arrives,
+# so the download is tried after each of these waits, in seconds.
+EVENT_PICTURE_RETRY_DELAYS: Final = (2, 5, 15, 30)

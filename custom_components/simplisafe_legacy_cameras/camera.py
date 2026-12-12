@@ -3,21 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 import time
-from typing import Any
 from urllib.parse import urlencode
 
 from aiohttp import ClientResponse, web
-from simplipy.api import API
 from simplipy.device.camera import Camera as SimplipyCamera
 from simplipy.system import SystemStates
-from simplipy.system.v3 import SystemV3
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -25,9 +20,7 @@ from .const import (
     DEFAULT_WIDTH,
     DOMAIN,
     FAILURE_BACKOFF_SECONDS,
-    LEGACY_PROVIDERS,
     LOGGER,
-    SIMPLISAFE_DOMAIN,
     SNAPSHOT_CACHE_SECONDS,
     STREAM_QUERY_KEY,
     STREAM_READ_TIMEOUT_SECONDS,
@@ -41,22 +34,16 @@ from .media import (
     flv_url,
 )
 from .relay import SharedFlvStream
+from .simplisafe import (
+    CameraRef,
+    Target,
+    async_find_legacy_cameras,
+    async_find_target,
+)
 from .view import StreamRegistry
 
 _HOME_STATES = {SystemStates.HOME, SystemStates.HOME_COUNT}
 _AWAY_STATES = {SystemStates.AWAY, SystemStates.AWAY_COUNT}
-
-
-def web_rtc_provider(camera: SimplipyCamera) -> str | None:
-    """Return the streaming provider a camera reports."""
-    admin = camera.camera_settings.get("admin") or {}
-    provider = admin.get("webRTCProvider")
-    return str(provider) if provider is not None else None
-
-
-def is_legacy_camera(camera: SimplipyCamera) -> bool:
-    """Return whether a camera streams from the legacy media server."""
-    return web_rtc_provider(camera) in LEGACY_PROVIDERS
 
 
 def shutter_is_closed(camera: SimplipyCamera, state: SystemStates) -> bool:
@@ -75,31 +62,6 @@ def shutter_is_closed(camera: SimplipyCamera, state: SystemStates) -> bool:
     return False
 
 
-def simplisafe_api(runtime: Any) -> API | None:
-    """Return the simplipy API object held by the built-in integration.
-
-    The built-in integration keeps it in a private attribute. This is checked
-    at runtime so a change there makes cameras unavailable instead of failing.
-    """
-    api = getattr(runtime, "_api", None)
-    return api if isinstance(api, API) else None
-
-
-def simplisafe_systems(runtime: Any) -> dict[Any, Any]:
-    """Return the built-in integration's systems, or nothing if they moved."""
-    systems = getattr(runtime, "systems", None)
-    return systems if isinstance(systems, dict) else {}
-
-
-@dataclass(slots=True)
-class _Target:
-    """What one request needs: the login and the camera."""
-
-    api: API
-    system: SystemV3
-    camera: SimplipyCamera
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -107,41 +69,9 @@ async def async_setup_entry(
 ) -> None:
     """Add a camera entity for every legacy SimpliSafe camera."""
     registry: StreamRegistry = hass.data[DOMAIN].streams
-    device_registry = dr.async_get(hass)
-    entities: list[SimpliSafeLegacyCamera] = []
-
-    for source in hass.config_entries.async_loaded_entries(SIMPLISAFE_DOMAIN):
-        runtime = getattr(source, "runtime_data", None)
-        if runtime is None or simplisafe_api(runtime) is None:
-            LOGGER.warning(
-                "The SimpliSafe integration's data was not in the expected form; "
-                "its cameras were skipped"
-            )
-            continue
-        for system_id, system in simplisafe_systems(runtime).items():
-            if not isinstance(system, SystemV3):
-                continue
-            for camera_id, camera in system.cameras.items():
-                if not is_legacy_camera(camera):
-                    LOGGER.debug(
-                        "Skipping a camera that uses the %s provider",
-                        web_rtc_provider(camera),
-                    )
-                    continue
-                # Attach to the device the built-in integration made; never
-                # create one of our own.
-                device = device_registry.async_get_device_by_identifier(
-                    (SIMPLISAFE_DOMAIN, camera.serial), source.entry_id
-                )
-                if device is None:
-                    continue
-                entities.append(
-                    SimpliSafeLegacyCamera(
-                        registry, source.entry_id, system_id, camera_id, device
-                    )
-                )
-
-    async_add_entities(entities)
+    async_add_entities(
+        SimpliSafeLegacyCamera(registry, ref) for ref in async_find_legacy_cameras(hass)
+    )
 
 
 class SimpliSafeLegacyCamera(Camera):
@@ -155,21 +85,18 @@ class SimpliSafeLegacyCamera(Camera):
     def __init__(
         self,
         registry: StreamRegistry,
-        source_entry_id: str,
-        system_id: int,
-        camera_id: str,
-        device: dr.DeviceEntry,
+        ref: CameraRef,
     ) -> None:
         """Initialize."""
         super().__init__()
         self._registry = registry
-        self._source_entry_id = source_entry_id
-        self._system_id = system_id
-        self._camera_id = camera_id
+        self._ref = ref
+        self._source_entry_id = ref.source_entry_id
+        self._camera_id = ref.camera_id
         self._token: str | None = None
         self._last_available: bool | None = None
-        self._attr_unique_id = f"{camera_id}-legacy-camera"
-        self.device_entry = device
+        self._attr_unique_id = f"{ref.camera_id}-legacy-camera"
+        self.device_entry = ref.device
 
         self._snapshot: bytes | None = None
         self._snapshot_at = 0.0
@@ -179,21 +106,9 @@ class SimpliSafeLegacyCamera(Camera):
         self._viewer_count = 0
 
     @callback
-    def _async_target(self) -> _Target | None:
+    def _async_target(self) -> Target | None:
         """Look up the login and camera from the built-in integration."""
-        entry = self.hass.config_entries.async_get_entry(self._source_entry_id)
-        if entry is None or entry.state is not ConfigEntryState.LOADED:
-            return None
-        runtime = getattr(entry, "runtime_data", None)
-        if runtime is None or (api := simplisafe_api(runtime)) is None:
-            return None
-        system = simplisafe_systems(runtime).get(self._system_id)
-        if not isinstance(system, SystemV3):
-            return None
-        camera = system.cameras.get(self._camera_id)
-        if camera is None or not is_legacy_camera(camera):
-            return None
-        return _Target(api, system, camera)
+        return async_find_target(self.hass, self._ref)
 
     @property
     def available(self) -> bool:

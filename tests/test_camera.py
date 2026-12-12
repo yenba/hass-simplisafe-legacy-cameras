@@ -102,8 +102,9 @@ async def test_only_legacy_cameras_get_entities(
     """Cameras on WebRTC providers are skipped."""
     registry = er.async_get(hass)
     entries = er.async_entries_for_config_entry(registry, setup_integration.entry_id)
-    assert [entry.unique_id for entry in entries] == [f"{LEGACY_UUID}-legacy-camera"]
-    assert entries[0].entity_id == ENTITY_ID
+    cameras = [entry for entry in entries if entry.domain == "camera"]
+    assert [entry.unique_id for entry in cameras] == [f"{LEGACY_UUID}-legacy-camera"]
+    assert cameras[0].entity_id == ENTITY_ID
     assert (
         registry.async_get_entity_id("camera", DOMAIN, f"{MIST_UUID}-legacy-camera")
         is None
