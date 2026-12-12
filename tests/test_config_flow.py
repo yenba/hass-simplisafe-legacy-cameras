@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from datetime import timedelta
+
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.simplisafe_legacy_cameras.const import DOMAIN
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
 
 
 async def test_requires_simplisafe(hass: HomeAssistant) -> None:
@@ -57,3 +63,10 @@ async def test_options_set_days_to_keep(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {"keep_days": 30}
+
+    # Let the config entry store finish its delayed save, so no timer is
+    # left for the test's cleanup check (it reschedules after a second save).
+    for _ in range(2):
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=1))
+        await hass.async_block_till_done()
+    assert hass.config_entries._store._delay_handle is None
