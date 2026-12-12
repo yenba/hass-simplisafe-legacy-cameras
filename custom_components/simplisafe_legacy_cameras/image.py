@@ -28,6 +28,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     DEFAULT_WIDTH,
+    DOMAIN,
     EVENT_PICTURE_RETRY_DELAYS,
     LOGGER,
     SIMPLISAFE_EVENT_TOPIC,
@@ -55,6 +56,11 @@ class EventPicture:
     key: str
     event_type: str
     doorbell_only: bool = False
+
+    @property
+    def archive_name(self) -> str:
+        """Return the name used for this kind in saved picture files."""
+        return self.key.removeprefix("last_")
 
 
 EVENT_PICTURES = (
@@ -281,9 +287,22 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
             self._fetch_task = None
             self.async_write_ha_state()
             LOGGER.debug("Saved a new picture for %s", self.entity_id)
+            await self._async_archive(image, taken_at)
             return
         self._fetch_task = None
         LOGGER.debug("Could not get the picture for %s: %s", self.entity_id, error)
+
+    async def _async_archive(self, image: bytes, taken_at: datetime) -> None:
+        """Keep the picture in the media folder when the user turned that on."""
+        data = self.hass.data.get(DOMAIN)
+        if data is None or (archive := data.archive) is None:
+            return
+        try:
+            await archive.async_save(
+                self._ref.camera_id, self._kind.archive_name, taken_at, image
+            )
+        except OSError as err:
+            LOGGER.warning("Could not keep the picture for %s: %s", self.entity_id, err)
 
     async def _async_widest(self, url: str, image: bytes) -> tuple[str, bytes]:
         """Ask for a wider copy of a picture that is ready; keep the widest."""

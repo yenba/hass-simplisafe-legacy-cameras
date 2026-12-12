@@ -20,5 +20,16 @@
         "name": "Last ring"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Event pictures",
+        "description": "Save the picture from each motion and doorbell event in Home Assistant's media folder, so you can scroll back through them in the timeline card or under Media. Pictures older than this many days are deleted. 0 saves nothing.",
+        "data": {
+          "keep_days": "Days to keep pictures"
+        }
+      }
+    }
   }
 }

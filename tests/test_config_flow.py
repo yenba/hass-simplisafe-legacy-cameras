@@ -42,3 +42,18 @@ async def test_single_instance(
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "single_instance_allowed"
+
+
+async def test_options_set_days_to_keep(
+    hass: HomeAssistant, simplisafe_entry: MockConfigEntry
+) -> None:
+    """The options flow stores how many days of pictures to keep."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"keep_days": 30}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == {"keep_days": 30}

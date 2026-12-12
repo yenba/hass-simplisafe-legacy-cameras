@@ -1,0 +1,164 @@
+"""Keep event pictures in Home Assistant's media folder for a number of days.
+
+Pictures are saved as
+``<media>/simplisafe_legacy_cameras/<camera id>/<local date>/<UTC time>_<kind>.jpg``
+so they can be browsed under Media and listed by the timeline card. Only
+folders named like a date and ``.jpg`` files in them are ever deleted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN, LOGGER
+
+_DAY_FOLDER = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_FILE_NAME = re.compile(r"^(\d{8}T\d{6}Z)_([a-z]+)\.jpg$")
+_FILE_TIME = "%Y%m%dT%H%M%SZ"
+# Camera folders are named by SimpliSafe camera IDs; anything else is left alone.
+_CAMERA_FOLDER = re.compile(r"^[A-Za-z0-9-]+$")
+
+
+@dataclass(frozen=True, slots=True)
+class SavedPicture:
+    """A picture in the archive."""
+
+    taken_at: datetime
+    kind: str
+    path: str  # Relative to the media folder.
+
+
+class PictureArchive:
+    """Event pictures saved in one media folder."""
+
+    def __init__(
+        self, hass: HomeAssistant, media_id: str, media_dir: Path, keep_days: int
+    ) -> None:
+        """Initialize."""
+        self._hass = hass
+        self.media_id = media_id
+        self._media_dir = media_dir
+        self.root = media_dir / DOMAIN
+        self.keep_days = keep_days
+
+    @classmethod
+    def from_config(cls, hass: HomeAssistant, keep_days: int) -> PictureArchive | None:
+        """Return the archive, or None when saving is off or there is no media folder."""
+        if keep_days <= 0:
+            return None
+        media_dirs = hass.config.media_dirs
+        if not media_dirs:
+            LOGGER.warning(
+                "Event pictures are not saved: Home Assistant has no media folder"
+            )
+            return None
+        media_id = "local" if "local" in media_dirs else next(iter(media_dirs))
+        return cls(hass, media_id, Path(media_dirs[media_id]), keep_days)
+
+    def _camera_dir(self, camera_id: str) -> Path:
+        if not _CAMERA_FOLDER.match(camera_id):
+            raise ValueError(f"Not a camera ID: {camera_id!r}")
+        return self.root / camera_id
+
+    async def async_save(
+        self, camera_id: str, kind: str, taken_at: datetime, image: bytes
+    ) -> None:
+        """Save a picture."""
+        await self._hass.async_add_executor_job(
+            self._save, camera_id, kind, taken_at, image
+        )
+
+    def _save(
+        self, camera_id: str, kind: str, taken_at: datetime, image: bytes
+    ) -> None:
+        day = dt_util.as_local(taken_at).date().isoformat()
+        folder = self._camera_dir(camera_id) / day
+        name = f"{dt_util.as_utc(taken_at).strftime(_FILE_TIME)}_{kind}.jpg"
+        folder.mkdir(parents=True, exist_ok=True)
+        # Write to a temporary file first so a half-written picture is never listed.
+        with tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as f:
+            f.write(image)
+        os.replace(f.name, folder / name)
+
+    async def async_list(
+        self, camera_id: str, before: datetime | None, limit: int
+    ) -> list[SavedPicture]:
+        """Return up to `limit` pictures, newest first, taken before `before`."""
+        return await self._hass.async_add_executor_job(
+            self._list, camera_id, before, limit
+        )
+
+    def _list(
+        self, camera_id: str, before: datetime | None, limit: int
+    ) -> list[SavedPicture]:
+        camera_dir = self._camera_dir(camera_id)
+        if not camera_dir.is_dir():
+            return []
+        oldest = self._oldest_day_kept()
+        pictures: list[SavedPicture] = []
+        days = sorted(
+            (d for d in camera_dir.iterdir() if _DAY_FOLDER.match(d.name)),
+            key=lambda d: d.name,
+            reverse=True,
+        )
+        for day in days:
+            if date.fromisoformat(day.name) < oldest:
+                break
+            in_day: list[SavedPicture] = []
+            for file in day.iterdir():
+                if not (match := _FILE_NAME.match(file.name)):
+                    continue
+                taken_at = datetime.strptime(match[1], _FILE_TIME).replace(
+                    tzinfo=dt_util.UTC
+                )
+                if before is not None and taken_at >= before:
+                    continue
+                in_day.append(
+                    SavedPicture(
+                        taken_at,
+                        match[2],
+                        file.relative_to(self._media_dir).as_posix(),
+                    )
+                )
+            in_day.sort(key=lambda p: p.taken_at, reverse=True)
+            pictures.extend(in_day)
+            if len(pictures) >= limit:
+                break
+        return pictures[:limit]
+
+    def _oldest_day_kept(self) -> date:
+        return dt_util.now().date() - timedelta(days=self.keep_days - 1)
+
+    async def async_prune(self) -> None:
+        """Delete the days of pictures that are older than the days kept."""
+        await self._hass.async_add_executor_job(self._prune)
+
+    def _prune(self) -> None:
+        if not self.root.is_dir():
+            return
+        oldest = self._oldest_day_kept()
+        removed = 0
+        for camera_dir in self.root.iterdir():
+            if not camera_dir.is_dir() or not _CAMERA_FOLDER.match(camera_dir.name):
+                continue
+            for day in camera_dir.iterdir():
+                if not day.is_dir() or not _DAY_FOLDER.match(day.name):
+                    continue
+                if date.fromisoformat(day.name) >= oldest:
+                    continue
+                for file in day.iterdir():
+                    if file.is_file() and file.suffix in (".jpg", ".part"):
+                        file.unlink()
+                        removed += 1
+                if not any(day.iterdir()):
+                    day.rmdir()
+        if removed:
+            LOGGER.debug("Deleted %s event pictures older than %s", removed, oldest)

@@ -125,13 +125,15 @@ def simplisafe_entry(
     yield entry
 
 
-async def async_setup_this_integration(hass: HomeAssistant) -> MockConfigEntry:
+async def async_setup_this_integration(
+    hass: HomeAssistant, options: dict[str, Any] | None = None
+) -> MockConfigEntry:
     """Set up this integration on top of a fake built-in entry."""
     # The real built-in integration would reach SimpliSafe's cloud; its
     # entry is already marked loaded, so its setup is stubbed out.
     with patch("homeassistant.components.simplisafe.async_setup", return_value=True):
         hass.config.components.add(SIMPLISAFE_DOMAIN)
-        entry = MockConfigEntry(domain=DOMAIN, data={})
+        entry = MockConfigEntry(domain=DOMAIN, data={}, options=options or {})
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

@@ -24,8 +24,8 @@ SimpliSafe integration. Look for `webRTCProvider` under each camera.
 ## How it works
 
 The integration uses the built-in SimpliSafe integration for the login, the
-systems, and the camera devices. It has no login and no configuration of its
-own. It adds a camera entity to each device that the built-in integration made.
+systems, and the camera devices. It has no login of its own. It adds a camera
+entity to each device that the built-in integration made.
 
 Live view:
 
@@ -53,7 +53,16 @@ SimpliSafe again. SimpliSafe sends HTTP 403 when it limits the number of
 requests. The integration also waits 60 seconds after a 403.
 
 The built-in integration already supplies motion and doorbell events. This
-integration adds no events.
+integration adds the picture that SimpliSafe saves with each event:
+
+- A "Last motion" image entity on each camera, and a "Last ring" image entity
+  on each doorbell. SimpliSafe needs 20 to 60 seconds to save a picture, so
+  the image changes about that long after the event.
+- SimpliSafe saves these pictures at 320×180. The integration also asks for a
+  wider copy and keeps the widest picture that it gets.
+- If you turn it on, the integration keeps every picture in the media folder of
+  Home Assistant for the number of days that you choose. See
+  [Event pictures and timeline](#event-pictures-and-timeline).
 
 ## Requirements
 
@@ -97,6 +106,32 @@ Assistant OS. The integration does not work in these setups:
 
 3. Open the camera entity on the SimpliSafe device of your camera to watch
    live.
+
+## Event pictures and timeline
+
+The integration does not keep old event pictures until you turn this on:
+
+1. Go to Settings → Devices & services → SimpliSafe Legacy Cameras.
+2. Select Configure. Enter the number of days to keep pictures. 0 keeps none.
+
+The pictures go into `media/simplisafe_legacy_cameras/<camera>/<date>/` in the
+media folder of Home Assistant. You can see them in Media → My media. Each
+night after midnight, the integration deletes the days that are older than the
+number of days that you chose. It deletes only its own picture files. If you
+set the number to 0 later, the pictures that are already saved stay until you
+delete them.
+
+To scroll back through the pictures on a dashboard, add the timeline card. The
+integration supplies the card, so you do not have to install it separately:
+
+```yaml
+type: custom:simplisafe-timeline-card
+entity: camera.front_door_camera   # any entity of this integration
+title: Front door activity          # optional
+```
+
+The card shows the newest pictures first, grouped by day. Scroll down for older
+pictures. Select a picture to see it at full size.
 
 ## Troubleshooting
 

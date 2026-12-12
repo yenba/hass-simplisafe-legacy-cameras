@@ -53,3 +53,11 @@ SIMPLISAFE_EVENT_TOPIC: Final = "simplisafe_websocket_event_{0}"
 # picture was first ready 22 to 52 seconds after the event; the later waits
 # leave room for slower uploads (tries at 20, 30, 40, 50, 65, 95 and 155 s).
 EVENT_PICTURE_RETRY_DELAYS: Final = (20, 10, 10, 10, 15, 30, 60)
+
+# Option: how many days of event pictures to keep in the media folder.
+# 0 keeps none, so nothing is written to disk unless the user turns it on.
+CONF_KEEP_DAYS: Final = "keep_days"
+DEFAULT_KEEP_DAYS: Final = 0
+
+# Where the timeline card is served from.
+CARD_URL: Final = f"/{DOMAIN}/simplisafe-timeline-card.js"
