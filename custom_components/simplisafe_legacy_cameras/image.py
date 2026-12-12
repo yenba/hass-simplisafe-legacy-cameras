@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiohttp import ClientError
 from simplipy.device.camera import CameraTypes
@@ -26,6 +27,7 @@ from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    DEFAULT_WIDTH,
     EVENT_PICTURE_RETRY_DELAYS,
     LOGGER,
     SIMPLISAFE_EVENT_TOPIC,
@@ -35,6 +37,15 @@ from .media import SNAPSHOT_TIMEOUT, MediaError, async_open_media
 from .simplisafe import CameraRef, async_find_legacy_cameras, async_find_target
 
 _JPEG_START = b"\xff\xd8"
+
+# An RFC 6570 expression such as "{&width}" in a templated SimpliSafe link.
+_URL_TEMPLATE = re.compile(r"\{[^}]*\}")
+
+# Query names that may ask SimpliSafe for a wider picture. The event's link
+# template names "width"; the same media server takes "x" for live video.
+# Neither is documented for event pictures, so each is tried and the widest
+# picture that comes back is kept.
+_WIDTH_PARAMS = ("width", "x")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +83,43 @@ def event_image_url(event: WebsocketEvent) -> str | None:
         return None
     url = media_urls.get("image_url")
     return url if isinstance(url, str) and url else None
+
+
+def sized_picture_urls(url: str, width: int) -> list[tuple[str, str]]:
+    """Return (query name, link) pairs that ask for a picture `width` wide."""
+    parts = urlsplit(_URL_TEMPLATE.sub("", url))
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    sized = []
+    for name in _WIDTH_PARAMS:
+        if any(key == name for key, _ in query):
+            continue
+        new_query = urlencode([*query, (name, str(width))])
+        sized.append((name, urlunsplit(parts._replace(query=new_query))))
+    return sized
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """Return a JPEG's (width, height) from its frame header, if found."""
+    index = 2
+    while index + 9 < len(data):
+        if data[index] != 0xFF:
+            return None
+        marker = data[index + 1]
+        if marker == 0xFF:
+            index += 1
+            continue
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            index += 2
+            continue
+        length = int.from_bytes(data[index + 2 : index + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height = int.from_bytes(data[index + 5 : index + 7], "big")
+            width = int.from_bytes(data[index + 7 : index + 9], "big")
+            return width, height
+        if length < 2:
+            return None
+        index += 2 + length
+    return None
 
 
 async def async_setup_entry(
@@ -226,6 +274,7 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
                     "Unexpected error getting the picture for %s", self.entity_id
                 )
                 return
+            url, image = await self._async_widest(url, image)
             self._url = url
             self._image = image
             self._attr_image_last_updated = taken_at
@@ -235,6 +284,26 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
             return
         self._fetch_task = None
         LOGGER.debug("Could not get the picture for %s: %s", self.entity_id, error)
+
+    async def _async_widest(self, url: str, image: bytes) -> tuple[str, bytes]:
+        """Ask for a wider copy of a picture that is ready; keep the widest."""
+        best_size = jpeg_size(image)
+        LOGGER.debug("Picture for %s is %s by default", self.entity_id, best_size)
+        for name, sized_url in sized_picture_urls(url, DEFAULT_WIDTH):
+            try:
+                sized_image = await self._async_download(sized_url)
+            except MediaError as err:
+                LOGGER.debug(
+                    "No wider picture for %s with %s: %s", self.entity_id, name, err
+                )
+                continue
+            size = jpeg_size(sized_image)
+            LOGGER.debug(
+                "Picture for %s is %s when asked with %s", self.entity_id, size, name
+            )
+            if size and (best_size is None or size[0] > best_size[0]):
+                url, image, best_size = sized_url, sized_image, size
+        return url, image
 
     async def _async_download(self, url: str) -> bytes:
         """Return the JPEG at a SimpliSafe URL."""

@@ -21,6 +21,8 @@ from custom_components.simplisafe_legacy_cameras.const import SIMPLISAFE_EVENT_T
 from custom_components.simplisafe_legacy_cameras.image import (
     SimpliSafeEventPicture,
     is_simplisafe_url,
+    jpeg_size,
+    sized_picture_urls,
 )
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
@@ -244,3 +246,72 @@ async def test_restored_picture_is_fetched_once(
     assert await motion.async_image() is None
     assert await motion.async_image() is None
     assert aioclient_mock.call_count == 1
+
+
+def sized_jpeg(width: int, height: int) -> bytes:
+    """Return a minimal JPEG whose frame header gives this size."""
+    return (
+        b"\xff\xd8"
+        + b"\xff\xe0\x00\x04\x00\x00"
+        + b"\xff\xc0\x00\x11\x08"
+        + height.to_bytes(2, "big")
+        + width.to_bytes(2, "big")
+        + b"\x03"
+        + b"\x00" * 9
+        + b"\xff\xd9"
+    )
+
+
+def test_jpeg_size() -> None:
+    """The picture's size is read from its frame header."""
+    assert jpeg_size(sized_jpeg(320, 180)) == (320, 180)
+    assert jpeg_size(sized_jpeg(1280, 720)) == (1280, 720)
+    assert jpeg_size(JPEG) is None
+    assert jpeg_size(b"\xff\xd8") is None
+
+
+def test_sized_picture_urls() -> None:
+    """Width is added to the query, and a link template is dropped."""
+    base = "https://media.simplisafe.com/v1/cam/snapshot"
+    assert sized_picture_urls(f"{base}?ts=5", 1280) == [
+        ("width", f"{base}?ts=5&width=1280"),
+        ("x", f"{base}?ts=5&x=1280"),
+    ]
+    assert sized_picture_urls(f"{base}?ts=5{{&width}}", 640)[0] == (
+        "width",
+        f"{base}?ts=5&width=640",
+    )
+    assert [name for name, _ in sized_picture_urls(f"{base}?x=9", 640)] == ["width"]
+
+
+async def test_widest_picture_is_kept(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A wider copy replaces the default picture; a failed one is skipped."""
+    wide = sized_jpeg(1280, 720)
+    aioclient_mock.get(f"{PICTURE_URL}?width=1280", status=400)
+    aioclient_mock.get(f"{PICTURE_URL}?x=1280", content=wide)
+    aioclient_mock.get(PICTURE_URL, content=sized_jpeg(320, 180))
+    await _send(hass, make_event())
+
+    entity = _entity(hass, MOTION_ID)
+    assert await entity.async_image() == wide
+    assert entity._url == f"{PICTURE_URL}?x=1280"
+    assert aioclient_mock.call_count == 3
+
+
+async def test_default_picture_kept_when_not_wider(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """When SimpliSafe ignores the width, the first picture stays."""
+    small = sized_jpeg(320, 180)
+    aioclient_mock.get(PICTURE_URL, content=small)
+    await _send(hass, make_event())
+
+    entity = _entity(hass, MOTION_ID)
+    assert await entity.async_image() == small
+    assert entity._url == PICTURE_URL
