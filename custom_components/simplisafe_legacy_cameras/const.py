@@ -48,6 +48,8 @@ STREAM_QUERY_KEY: Final = "auth"
 # topic, one per system (DISPATCHER_TOPIC_WEBSOCKET_EVENT in its const.py).
 SIMPLISAFE_EVENT_TOPIC: Final = "simplisafe_websocket_event_{0}"
 
-# SimpliSafe may still be saving an event's picture when the event arrives,
-# so the download is tried after each of these waits, in seconds.
-EVENT_PICTURE_RETRY_DELAYS: Final = (2, 5, 15, 30)
+# SimpliSafe is still saving an event's picture when the event arrives, so the
+# download is tried after each of these waits, in seconds. On a doorbell the
+# picture was first ready 22 to 52 seconds after the event; the later waits
+# leave room for slower uploads (tries at 20, 30, 40, 50, 65, 95 and 155 s).
+EVENT_PICTURE_RETRY_DELAYS: Final = (20, 10, 10, 10, 15, 30, 60)
