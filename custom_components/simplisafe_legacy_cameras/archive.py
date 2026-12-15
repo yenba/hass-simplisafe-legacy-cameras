@@ -85,8 +85,18 @@ class PictureArchive:
         folder.mkdir(parents=True, exist_ok=True)
         # Write to a temporary file first so a half-written picture is never listed.
         with tempfile.NamedTemporaryFile(dir=folder, suffix=".part", delete=False) as f:
-            f.write(image)
-        os.replace(f.name, folder / name)
+            part = Path(f.name)
+            try:
+                f.write(image)
+            except BaseException:
+                f.close()
+                part.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(part, folder / name)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
 
     async def async_list(
         self, camera_id: str, before: datetime | None, limit: int

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
@@ -17,12 +18,21 @@ from custom_components.simplisafe_legacy_cameras.archive import PictureArchive
 from custom_components.simplisafe_legacy_cameras.const import (
     CONF_KEEP_DAYS,
     DOMAIN,
+    SIMPLISAFE_EVENT_TOPIC,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
-from .conftest import LEGACY_UUID, async_setup_this_integration
-from .test_image import JPEG, PICTURE_URL, _send, make_event, no_retry_wait  # noqa: F401
+from .conftest import LEGACY_UUID, SYSTEM_ID, async_setup_this_integration
+from .test_image import (  # noqa: F401
+    EVENT_TIME,
+    JPEG,
+    PICTURE_URL,
+    _send,
+    make_event,
+    no_retry_wait,
+)
 
 NOW = datetime(2027, 1, 15, 20, 0, tzinfo=dt_util.UTC)
 # make_event()'s time: 2027-01-15 08:00 UTC.
@@ -117,6 +127,96 @@ async def test_event_picture_is_kept_and_listed(
     assert picture["time"] == "2027-01-15T08:00:00+00:00"
     assert picture["kind"] == "motion"
     assert picture["url"].startswith(f"/media/local/{EVENT_FILE}?authSig=")
+
+
+async def test_quick_events_each_keep_a_picture(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    media_dir: Path,
+) -> None:
+    """A second event before the first picture is ready does not lose the first."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    async_dispatcher_send(hass, SIMPLISAFE_EVENT_TOPIC.format(SYSTEM_ID), make_event())
+    await _send(hass, make_event(timestamp=EVENT_TIME + 10))
+
+    day = media_dir / DOMAIN / LEGACY_UUID / "2027-01-15"
+    assert sorted(p.name for p in day.iterdir()) == [
+        "20270115T080000Z_motion.jpg",
+        "20270115T080010Z_motion.jpg",
+    ]
+    assert hass.states.get("image.front_door_last_motion").state == (
+        "2027-01-15T08:00:10+00:00"
+    )
+
+
+async def test_older_picture_does_not_replace_newer(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A picture for an older event is kept but not shown over a newer one."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    await _send(hass, make_event(timestamp=EVENT_TIME + 10))
+    await _send(hass, make_event())
+    assert hass.states.get("image.front_door_last_motion").state == (
+        "2027-01-15T08:00:10+00:00"
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "count"),
+    [
+        ("2027-01-15T08:00:10+00:00", 1),
+        ("2027-01-15T08:00:10", 1),
+        ("2027-01-15T03:00:10-05:00", 1),
+        ("2027-01-15T08:00:00Z", 0),
+    ],
+)
+async def test_list_before_a_time(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    hass_ws_client: WebSocketGenerator,
+    before: str,
+    count: int,
+) -> None:
+    """Older pages are listed for times with or without an offset."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    await _send(hass, make_event())
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/pictures",
+            "entity_id": "camera.front_door",
+            "before": before,
+        }
+    )
+    response = await client.receive_json()
+    assert response["success"]
+    assert len(response["result"]["pictures"]) == count
+
+
+async def test_failed_save_leaves_no_partial_file(
+    hass: HomeAssistant, media_dir: Path
+) -> None:
+    """A picture that cannot be moved into place leaves no .part file."""
+    archive = PictureArchive.from_config(hass, 30)
+    assert archive is not None
+    with (
+        patch(
+            "custom_components.simplisafe_legacy_cameras.archive.os.replace",
+            side_effect=OSError("disk full"),
+        ),
+        pytest.raises(OSError),
+    ):
+        await archive.async_save(LEGACY_UUID, "motion", NOW, JPEG)
+    day = media_dir / DOMAIN / LEGACY_UUID / "2027-01-15"
+    assert list(day.iterdir()) == []
 
 
 async def test_nothing_kept_when_off(

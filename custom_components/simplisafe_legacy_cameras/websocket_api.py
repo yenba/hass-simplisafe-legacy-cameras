@@ -79,11 +79,18 @@ async def ws_list_pictures(
         )
         return
     before = None
-    if "before" in msg and (before := dt_util.parse_datetime(msg["before"])) is None:
-        connection.send_error(
-            msg["id"], websocket_api.ERR_INVALID_FORMAT, "Invalid time"
+    if "before" in msg:
+        if (before := dt_util.parse_datetime(msg["before"])) is None:
+            connection.send_error(
+                msg["id"], websocket_api.ERR_INVALID_FORMAT, "Invalid time"
+            )
+            return
+        # Saved times are UTC; a time without an offset is taken as UTC too.
+        before = (
+            dt_util.as_utc(before)
+            if before.tzinfo
+            else before.replace(tzinfo=dt_util.UTC)
         )
-        return
 
     archive: PictureArchive | None = getattr(hass.data.get(DOMAIN), "archive", None)
     result: dict[str, Any] = {

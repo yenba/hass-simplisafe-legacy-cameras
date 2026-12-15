@@ -62,13 +62,14 @@ def make_event(
     *,
     serial: str = WS_SERIAL,
     picture: str | None = PICTURE_URL,
+    timestamp: int = EVENT_TIME,
 ) -> WebsocketEvent:
     """Return an event shaped like SimpliSafe's websocket payload."""
     data: dict[str, Any] = {
         "eventCid": cid,
         "info": "Motion detected",
         "sid": SYSTEM_ID,
-        "eventTimestamp": EVENT_TIME,
+        "eventTimestamp": timestamp,
         "pinName": "",
         "sensorName": "Front Door",
         "sensorSerial": serial,

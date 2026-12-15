@@ -194,7 +194,9 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
         self._image: bytes | None = None
         # A restored link is tried once; links may not last forever.
         self._lazy_fetch_tried = False
-        self._fetch_task: asyncio.Task[None] | None = None
+        # One download per event. A new event does not cancel an older one,
+        # so every event's picture is kept even when events come quickly.
+        self._fetch_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def available(self) -> bool:
@@ -222,13 +224,13 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
                 self._async_on_event,
             )
         )
-        self.async_on_remove(self._async_cancel_fetch)
+        self.async_on_remove(self._async_cancel_fetches)
 
     @callback
-    def _async_cancel_fetch(self) -> None:
-        if self._fetch_task is not None:
-            self._fetch_task.cancel()
-            self._fetch_task = None
+    def _async_cancel_fetches(self) -> None:
+        for task in self._fetch_tasks:
+            task.cancel()
+        self._fetch_tasks.clear()
 
     @callback
     def _async_on_event(self, event: WebsocketEvent) -> None:
@@ -253,11 +255,12 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
         taken_at = getattr(event, "timestamp", None)
         if not isinstance(taken_at, datetime):
             taken_at = dt_util.utcnow()
-        self._async_cancel_fetch()
-        self._fetch_task = self.hass.async_create_background_task(
+        task = self.hass.async_create_background_task(
             self._async_fetch_new(url, taken_at),
             f"Fetch the SimpliSafe picture for {self.entity_id}",
         )
+        self._fetch_tasks.add(task)
+        task.add_done_callback(self._fetch_tasks.discard)
 
     async def _async_fetch_new(self, url: str, taken_at: datetime) -> None:
         """Download a new picture, waiting while SimpliSafe finishes saving it."""
@@ -270,21 +273,21 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
                 error = err
                 continue
             except Exception:
-                self._fetch_task = None
                 LOGGER.exception(
                     "Unexpected error getting the picture for %s", self.entity_id
                 )
                 return
             url, image = await self._async_widest(url, image)
-            self._url = url
-            self._image = image
-            self._attr_image_last_updated = taken_at
-            self._fetch_task = None
-            self.async_write_ha_state()
-            LOGGER.debug("Saved a new picture for %s", self.entity_id)
+            # A slow download for an older event must not replace a newer picture.
+            shown = self._attr_image_last_updated
+            if shown is None or taken_at >= shown:
+                self._url = url
+                self._image = image
+                self._attr_image_last_updated = taken_at
+                self.async_write_ha_state()
+                LOGGER.debug("Saved a new picture for %s", self.entity_id)
             await self._async_archive(image, taken_at)
             return
-        self._fetch_task = None
         LOGGER.debug("Could not get the picture for %s: %s", self.entity_id, error)
 
     async def _async_archive(self, image: bytes, taken_at: datetime) -> None:
