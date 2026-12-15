@@ -6,6 +6,10 @@
     "go2rtc",
     "stream"
   ],
+  "categories": [
+    "security_safety.cameras",
+    "security_safety.doorbells_intercoms"
+  ],
   "codeowners": [
     "@yenba"
   ],
@@ -26,5 +30,5 @@
   ],
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.2.1"
+  "version": "0.2.2"
 }

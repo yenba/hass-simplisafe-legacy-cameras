@@ -91,8 +91,6 @@ Assistant OS. The integration does not work in these setups:
    - Marketplace: go to Settings → Marketplace → Add from link. Enter
      `https://github.com/yenba/hass-simplisafe-legacy-cameras`, then select
      Install. The first time, Home Assistant asks you to connect GitHub.
-   - HACS: go to HACS → Custom repositories. Add the same URL with the type
-     Integration. Download it, then restart Home Assistant.
    - Manual: copy `custom_components/simplisafe_legacy_cameras` into the
      `config/custom_components` folder of Home Assistant. Then restart Home
      Assistant.
