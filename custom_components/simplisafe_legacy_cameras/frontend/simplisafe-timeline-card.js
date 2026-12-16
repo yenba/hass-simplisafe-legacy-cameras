@@ -7,7 +7,9 @@
  *
  *   type: custom:simplisafe-timeline-card
  *   entity: camera.front_door_camera   # any entity of this integration
- *   title: Front door activity          # optional
+ *   title: Front door activity          # optional; "" hides the title
+ *
+ * The card can also be set up in the dashboard's visual editor.
  */
 
 const DOMAIN = "simplisafe_legacy_cameras";
@@ -17,9 +19,77 @@ const MAX_PAGE = 100;
 // Picture links are signed for an hour; refresh them well before that.
 const RELOAD_MS = 30 * 60 * 1000;
 const KINDS = {
-  motion: { label: "Motion", icon: "mdi:motion-sensor" },
-  ring: { label: "Doorbell ring", icon: "mdi:doorbell" },
+  // `ha` is Home Assistant's own name for the event, used for languages
+  // this card has no strings for.
+  motion: { key: "motion", icon: "mdi:motion-sensor",
+    ha: "component.binary_sensor.entity_component.motion.name" },
+  ring: { key: "ring", icon: "mdi:doorbell",
+    ha: "component.event.entity_component.doorbell.name" },
 };
+
+// The card's own text. Add a language by adding a table with the same keys;
+// a missing key falls back to English. Dates and "today"/"yesterday" come
+// from the browser in the user's language.
+const STRINGS = {
+  en: {
+    title: "Event pictures",
+    choose_entity: "Choose an entity from SimpliSafe Legacy Cameras",
+    loading: "Loading…",
+    load_error: "Could not load pictures: {error}",
+    refresh_error: "Could not refresh: {error}",
+    saving_off: "Saving pictures is off. Turn it on in the SimpliSafe Legacy Cameras " +
+      "integration's settings (Configure).",
+    no_pictures: "No pictures yet.",
+    older_error: "Could not load older pictures: {error}. ",
+    try_again: "Try again",
+    scroll_more: "Scroll for older pictures",
+    open_full: "Open full size",
+    close: "Close",
+    kind_at: "{kind} at {time}",
+    motion: "Motion",
+    ring: "Doorbell ring",
+    editor_entity: "Camera or event picture",
+    editor_title: "Title",
+    editor_title_helper: "Leave empty to show no title.",
+  },
+};
+
+function language(hass) {
+  return hass?.locale?.language || hass?.language || "en";
+}
+
+// Text in the user's language, else English. `{name}` is filled from vars.
+function tr(hass, key, vars = {}) {
+  const lang = language(hass);
+  const base = lang.split("-")[0];
+  const text = STRINGS[lang]?.[key] ?? STRINGS[base]?.[key] ?? STRINGS.en[key] ?? key;
+  return text.replace(/\{(\w+)\}/g, (_m, name) => (name in vars ? String(vars[name]) : `{${name}}`));
+}
+
+function hasStrings(hass) {
+  const lang = language(hass);
+  return Boolean(STRINGS[lang] || STRINGS[lang.split("-")[0]]);
+}
+
+function kindLabel(hass, kind) {
+  if (!kind) return "";
+  if (!hasStrings(hass) && kind.ha) {
+    const name = hass?.localize?.(kind.ha);
+    if (name) return name;
+  }
+  return tr(hass, kind.key);
+}
+
+// "Today" or "Yesterday" in the user's language.
+function relativeDay(hass, daysAgo) {
+  const lang = language(hass);
+  try {
+    const text = new Intl.RelativeTimeFormat(lang, { numeric: "auto" }).format(-daysAgo, "day");
+    return text.charAt(0).toLocaleUpperCase(lang) + text.slice(1);
+  } catch (_err) {
+    return daysAgo === 0 ? "Today" : "Yesterday";
+  }
+}
 
 const STYLE = `
   ha-card { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
@@ -54,7 +124,7 @@ const STYLE = `
 class SimpliSafeTimelineCard extends HTMLElement {
   setConfig(config) {
     if (!config || !config.entity) {
-      throw new Error("Choose an entity from SimpliSafe Legacy Cameras");
+      throw new Error(tr(this._hass, "choose_entity"));
     }
     const entityChanged = this._config?.entity !== config.entity;
     this._config = config;
@@ -105,6 +175,10 @@ class SimpliSafeTimelineCard extends HTMLElement {
 
   getGridOptions() {
     return { columns: 12, rows: 6, min_rows: 3 };
+  }
+
+  static getConfigElement() {
+    return document.createElement("simplisafe-timeline-card-editor");
   }
 
   static getStubConfig(hass) {
@@ -252,24 +326,23 @@ class SimpliSafeTimelineCard extends HTMLElement {
     this._content.append(card);
 
     if (this._config?.title !== "") {
-      const header = el("div", "header", this._config?.title || "Event pictures");
+      const header = el("div", "header", this._config?.title || tr(this._hass, "title"));
       card.append(header);
     }
     const list = el("div", "list");
     card.append(list);
 
+    const hass = this._hass;
     if (this._error && !this._items.length) {
-      list.append(el("div", "note", `Could not load pictures: ${this._error}`));
+      list.append(el("div", "note", tr(hass, "load_error", { error: this._error })));
     } else if (!this._loaded) {
-      list.append(el("div", "note", "Loading…"));
+      list.append(el("div", "note", tr(hass, "loading")));
     } else if (!this._keepDays) {
-      list.append(el("div", "note",
-        "Saving pictures is off. Turn it on in the SimpliSafe Legacy Cameras " +
-        "integration's settings (Configure)."));
+      list.append(el("div", "note", tr(hass, "saving_off")));
     } else if (!this._items.length) {
-      list.append(el("div", "note", "No pictures yet."));
+      list.append(el("div", "note", tr(hass, "no_pictures")));
     } else {
-      if (this._error) list.append(el("div", "note", `Could not refresh: ${this._error}`));
+      if (this._error) list.append(el("div", "note", tr(hass, "refresh_error", { error: this._error })));
       this._renderItems(list);
     }
 
@@ -289,15 +362,18 @@ class SimpliSafeTimelineCard extends HTMLElement {
       const dayKey = fmt.dayKey.format(when);
       if (dayKey !== currentDay) {
         currentDay = dayKey;
-        const label = dayKey === today ? "Today" : dayKey === yesterday ? "Yesterday" : fmt.day.format(when);
+        const label = dayKey === today ? relativeDay(this._hass, 0)
+          : dayKey === yesterday ? relativeDay(this._hass, 1) : fmt.day.format(when);
         list.append(el("div", "day", label));
       }
-      const kind = KINDS[item.kind] || { label: item.kind, icon: "mdi:cctv" };
+      const known = KINDS[item.kind];
+      const kind = { label: known ? kindLabel(this._hass, known) : item.kind,
+        icon: known?.icon || "mdi:cctv" };
       const row = el("div", "item");
       const img = document.createElement("img");
       img.className = "thumb";
       img.loading = "lazy";
-      img.alt = `${kind.label} at ${fmt.time.format(when)}`;
+      img.alt = tr(this._hass, "kind_at", { kind: kind.label, time: fmt.time.format(when) });
       img.src = item.url;
       img.tabIndex = 0;
       img.setAttribute("role", "button");
@@ -319,8 +395,8 @@ class SimpliSafeTimelineCard extends HTMLElement {
       list.append(row);
     }
     if (this._pageError) {
-      const row = el("div", "more", `Could not load older pictures: ${this._pageError}. `);
-      const retry = el("button", "", "Try again");
+      const row = el("div", "more", tr(this._hass, "older_error", { error: this._pageError }));
+      const retry = el("button", "", tr(this._hass, "try_again"));
       retry.addEventListener("click", () => {
         this._pageError = undefined;
         this._loadOlder();
@@ -328,7 +404,7 @@ class SimpliSafeTimelineCard extends HTMLElement {
       row.append(retry);
       list.append(row);
     } else if (this._more) {
-      list.append(el("div", "more", "Scroll for older pictures"));
+      list.append(el("div", "more", tr(this._hass, "scroll_more")));
     }
   }
 
@@ -341,14 +417,14 @@ class SimpliSafeTimelineCard extends HTMLElement {
     viewer.tabIndex = -1;
     const img = document.createElement("img");
     img.src = item.url;
-    img.alt = `${kind.label} at ${when}`;
+    img.alt = tr(this._hass, "kind_at", { kind: kind.label, time: when });
     const caption = el("div", "caption");
-    const link = el("a", "", "Open full size");
+    const link = el("a", "", tr(this._hass, "open_full"));
     link.href = item.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.addEventListener("click", (ev) => ev.stopPropagation());
-    const close = el("button", "", "Close");
+    const close = el("button", "", tr(this._hass, "close"));
     caption.append(el("span", "", `${kind.label} · ${when}`), link, close);
     viewer.append(img, caption);
     const done = () => {
@@ -367,6 +443,49 @@ class SimpliSafeTimelineCard extends HTMLElement {
   }
 }
 
+// The dashboard's visual editor for this card. The entity picker lists only
+// this integration's entities.
+const EDITOR_SCHEMA = [
+  { name: "entity", required: true, selector: { entity: { filter: { integration: DOMAIN } } } },
+  { name: "title", selector: { text: {} } },
+];
+
+class SimpliSafeTimelineCardEditor extends HTMLElement {
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this._hass || !this._config) return;
+    if (!this._form) {
+      this._form = document.createElement("ha-form");
+      this._form.computeLabel = (schema) => tr(this._hass, `editor_${schema.name}`);
+      this._form.computeHelper = (schema) =>
+        schema.name === "title" ? tr(this._hass, "editor_title_helper") : undefined;
+      this._form.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const config = { ...this._config, ...ev.detail.value };
+        // An emptied title field hides the title, as `title: ""` does in YAML.
+        if (!config.title) config.title = "";
+        this._config = config;
+        this.dispatchEvent(new CustomEvent("config-changed", {
+          detail: { config }, bubbles: true, composed: true,
+        }));
+      });
+      this.append(this._form);
+    }
+    this._form.hass = this._hass;
+    this._form.data = this._config;
+    this._form.schema = EDITOR_SCHEMA;
+  }
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -378,6 +497,9 @@ function itemKey(item) {
   return `${item.time}|${item.kind}`;
 }
 
+if (!customElements.get("simplisafe-timeline-card-editor")) {
+  customElements.define("simplisafe-timeline-card-editor", SimpliSafeTimelineCardEditor);
+}
 if (!customElements.get("simplisafe-timeline-card")) {
   customElements.define("simplisafe-timeline-card", SimpliSafeTimelineCard);
   window.customCards = window.customCards || [];
@@ -385,5 +507,6 @@ if (!customElements.get("simplisafe-timeline-card")) {
     type: "simplisafe-timeline-card",
     name: "SimpliSafe event timeline",
     description: "Pictures from a SimpliSafe camera's motion and doorbell events, newest first.",
+    documentationURL: "https://github.com/yenba/hass-simplisafe-legacy-cameras#event-pictures-and-timeline",
   });
 }

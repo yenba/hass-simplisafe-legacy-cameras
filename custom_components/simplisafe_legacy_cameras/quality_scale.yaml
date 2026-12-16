@@ -1,0 +1,104 @@
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: The integration registers no actions.
+  appropriate-polling:
+    status: done
+    comment: >-
+      Nothing polls SimpliSafe. Camera state comes from the built-in SimpliSafe
+      integration, live view opens on demand, and event pictures are fetched
+      when SimpliSafe reports an event.
+  brands: done
+  common-modules: done
+  config-flow-test-coverage: done
+  config-flow: done
+  dependency-transparency:
+    status: done
+    comment: No requirements of its own; it uses the built-in integration's simplipy.
+  docs-actions:
+    status: exempt
+    comment: The integration registers no actions.
+  docs-high-level-description: done
+  docs-installation-instructions: done
+  docs-removal-instructions: done
+  entity-event-setup: done
+  entity-unique-id: done
+  has-entity-name: done
+  runtime-data: done
+  test-before-configure:
+    status: done
+    comment: The config flow stops unless the built-in SimpliSafe integration is set up.
+  test-before-setup:
+    status: exempt
+    comment: >-
+      There is no connection of its own to test. The login belongs to the
+      built-in SimpliSafe integration; this entry reloads when that one loads
+      or reloads.
+  unique-config-entry: done
+
+  # Silver
+  action-exceptions:
+    status: exempt
+    comment: The integration registers no actions.
+  config-entry-unloading: done
+  docs-configuration-parameters: done
+  docs-installation-parameters:
+    status: exempt
+    comment: Setup asks for nothing.
+  entity-unavailable: done
+  integration-owner: done
+  log-when-unavailable: done
+  parallel-updates: done
+  reauthentication-flow:
+    status: exempt
+    comment: The login belongs to the built-in SimpliSafe integration, which handles reauthentication.
+  test-coverage:
+    status: todo
+    comment: 93% line coverage on 2026-12-16; the rule asks for more than 95%.
+
+  # Gold
+  devices:
+    status: done
+    comment: Entities are added to the devices the built-in SimpliSafe integration made.
+  diagnostics: done
+  discovery:
+    status: exempt
+    comment: Cameras come from the SimpliSafe cloud account, not the local network.
+  discovery-update-info:
+    status: exempt
+    comment: Cameras come from the SimpliSafe cloud account, not the local network.
+  docs-data-update: done
+  docs-examples: todo
+  docs-known-limitations: todo
+  docs-supported-devices: done
+  docs-supported-functions: done
+  docs-troubleshooting: done
+  docs-use-cases: todo
+  dynamic-devices:
+    status: done
+    comment: The entry reloads when the built-in integration's data changes, which adds new cameras.
+  entity-category:
+    status: exempt
+    comment: Cameras and event pictures are primary entities.
+  entity-device-class:
+    status: exempt
+    comment: Camera and image entities have no device classes.
+  entity-disabled-by-default:
+    status: exempt
+    comment: No entity is noisy or rarely used.
+  entity-translations: done
+  exception-translations: todo
+  icon-translations: todo
+  reconfiguration-flow:
+    status: exempt
+    comment: Setup has no settings to change; the days to keep pictures are an option.
+  repair-issues: done
+  stale-devices:
+    status: exempt
+    comment: Devices belong to the built-in SimpliSafe integration.
+
+  # Platinum
+  async-dependency: done
+  inject-websession: done
+  strict-typing: todo

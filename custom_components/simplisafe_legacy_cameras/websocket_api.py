@@ -17,6 +17,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from .const import CAMERA_UNIQUE_ID_SUFFIX, DOMAIN, SIGNAL_PICTURE_SAVED
+from .data import async_get_archive
 from .image import EVENT_PICTURES
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ async def ws_list_pictures(
             else before.replace(tzinfo=dt_util.UTC)
         )
 
-    archive: PictureArchive | None = getattr(hass.data.get(DOMAIN), "archive", None)
+    archive: PictureArchive | None = async_get_archive(hass)
     result: dict[str, Any] = {
         "keep_days": archive.keep_days if archive else 0,
         "entities": _picture_entities(hass, camera_id),

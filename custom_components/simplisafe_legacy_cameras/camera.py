@@ -44,6 +44,10 @@ from .simplisafe import (
 )
 from .view import StreamRegistry
 
+# Nothing here polls SimpliSafe: state comes from the built-in integration
+# and the stream is opened on demand, so updates need no limit.
+PARALLEL_UPDATES = 0
+
 _HOME_STATES = {SystemStates.HOME, SystemStates.HOME_COUNT}
 _AWAY_STATES = {SystemStates.AWAY, SystemStates.AWAY_COUNT}
 # States that only happen while the system is armed, in home or away mode

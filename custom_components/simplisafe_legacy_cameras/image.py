@@ -32,7 +32,6 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     DEFAULT_WIDTH,
-    DOMAIN,
     EVENT_PICTURE_RETRY_DELAYS,
     FAILURE_BACKOFF_SECONDS,
     LOGGER,
@@ -40,8 +39,13 @@ from .const import (
     SIMPLISAFE_EVENT_TOPIC,
     SNAPSHOT_MAX_BYTES,
 )
+from .data import async_get_archive
 from .media import SNAPSHOT_TIMEOUT, MediaError, async_open_media, is_simplisafe_url
 from .simplisafe import CameraRef, async_find_legacy_cameras, async_find_target
+
+# Pictures are fetched when SimpliSafe reports an event, not by polling, so
+# updates need no limit.
+PARALLEL_UPDATES = 0
 
 _JPEG_START = b"\xff\xd8"
 
@@ -324,8 +328,7 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
 
         Return whether it was saved.
         """
-        data = self.hass.data.get(DOMAIN)
-        if data is None or (archive := data.archive) is None:
+        if (archive := async_get_archive(self.hass)) is None:
             return False
         try:
             await archive.async_save(

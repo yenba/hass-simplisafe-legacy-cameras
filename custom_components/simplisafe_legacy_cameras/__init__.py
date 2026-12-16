@@ -7,7 +7,6 @@ Home Assistant's built-in SimpliSafe integration.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Any
@@ -35,23 +34,14 @@ from .const import (
     DOMAIN,
     SIMPLISAFE_DOMAIN,
 )
-from .view import LegacyCameraStreamView, StreamRegistry
+from .data import DomainData, LegacyCamerasConfigEntry, RuntimeData
+from .view import LegacyCameraStreamView
+
+__all__ = ["DomainData", "LegacyCamerasConfigEntry", "RuntimeData"]
 
 _CARD_FILE = Path(__file__).parent / "frontend" / "simplisafe-timeline-card.js"
 
 PLATFORMS = [Platform.CAMERA, Platform.IMAGE]
-
-
-@dataclass
-class DomainData:
-    """State shared by the integration for the life of Home Assistant."""
-
-    streams: StreamRegistry = field(default_factory=StreamRegistry)
-    view_registered: bool = False
-    # The card's link with its version, once the card is served.
-    card_url: str | None = None
-    # Saved event pictures; None while saving is off.
-    archive: PictureArchive | None = None
 
 
 @callback
@@ -75,7 +65,9 @@ def _ref(value: Any) -> Any:
         return id(value)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: LegacyCamerasConfigEntry
+) -> bool:
     """Set up the integration."""
     data: DomainData = hass.data.setdefault(DOMAIN, DomainData())
     if not data.view_registered:
@@ -90,10 +82,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         add_extra_js_url(hass, card_url)
         entry.async_on_unload(lambda: remove_extra_js_url(hass, card_url))
 
-    data.archive = PictureArchive.from_config(
-        hass, int(entry.options.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS))
+    entry.runtime_data = RuntimeData(
+        archive=PictureArchive.from_config(
+            hass, int(entry.options.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS))
+        )
     )
-    if (archive := data.archive) is not None:
+    if (archive := entry.runtime_data.archive) is not None:
         entry.async_create_background_task(
             hass, archive.async_prune(), "Delete old SimpliSafe event pictures"
         )
@@ -128,12 +122,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(
+    hass: HomeAssistant, entry: LegacyCamerasConfigEntry
+) -> bool:
     """Unload the integration."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded and (data := hass.data.get(DOMAIN)) is not None:
-        data.archive = None
-    return unloaded
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def _async_register_card(hass: HomeAssistant) -> str | None:

@@ -21,6 +21,10 @@ from custom_components.simplisafe_legacy_cameras.const import (
     DOMAIN,
     SIMPLISAFE_EVENT_TOPIC,
 )
+from custom_components.simplisafe_legacy_cameras.data import (
+    RuntimeData,
+    async_get_archive,
+)
 from homeassistant.auth.permissions import AbstractPermissions
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import Event, HomeAssistant, callback
@@ -424,3 +428,29 @@ async def test_save_error_is_handled(
         await _send(hass, make_event())
     assert "Could not keep the picture" in caplog.text
     assert hass.states.get("image.front_door_last_motion").state != "unknown"
+
+
+async def test_archive_lives_in_runtime_data(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """The archive belongs to the loaded entry and goes away when it unloads."""
+    entry = await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    assert isinstance(entry.runtime_data, RuntimeData)
+    assert entry.runtime_data.archive is not None
+    assert async_get_archive(hass) is entry.runtime_data.archive
+    assert not hasattr(hass.data[DOMAIN], "archive")
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert async_get_archive(hass) is None
+
+    # The card is told saving is off, not given a stale archive.
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/pictures", "entity_id": "camera.front_door"}
+    )
+    result = (await client.receive_json())["result"]
+    assert result["keep_days"] == 0
+    assert result["pictures"] == []
