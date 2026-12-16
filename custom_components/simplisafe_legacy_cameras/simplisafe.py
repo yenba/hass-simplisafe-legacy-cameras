@@ -11,9 +11,14 @@ from simplipy.system.v3 import SystemV3
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 
-from .const import LEGACY_PROVIDERS, LOGGER, SIMPLISAFE_DOMAIN
+from .const import DOMAIN, LEGACY_PROVIDERS, LOGGER, SIMPLISAFE_DOMAIN
+
+# Repair issue shown while the built-in integration's data is not in the
+# form this integration reads.
+ISSUE_DATA_CHANGED = "simplisafe_data_changed"
+ISSUES_URL = "https://github.com/yenba/hass-simplisafe-legacy-cameras/issues"
 
 
 def web_rtc_provider(camera: SimplipyCamera) -> str | None:
@@ -68,6 +73,7 @@ def async_find_legacy_cameras(hass: HomeAssistant) -> list[CameraRef]:
     """Return every legacy camera that has a device from the built-in integration."""
     device_registry = dr.async_get(hass)
     found: list[CameraRef] = []
+    data_changed = False
 
     for source in hass.config_entries.async_loaded_entries(SIMPLISAFE_DOMAIN):
         runtime = getattr(source, "runtime_data", None)
@@ -76,6 +82,7 @@ def async_find_legacy_cameras(hass: HomeAssistant) -> list[CameraRef]:
                 "The SimpliSafe integration's data was not in the expected form; "
                 "its cameras were skipped"
             )
+            data_changed = True
             continue
         for system_id, system in simplisafe_systems(runtime).items():
             if not isinstance(system, SystemV3):
@@ -95,6 +102,22 @@ def async_find_legacy_cameras(hass: HomeAssistant) -> list[CameraRef]:
                 if device is None:
                     continue
                 found.append(CameraRef(source.entry_id, system_id, camera_id, device))
+
+    if data_changed:
+        # Most likely a Home Assistant update changed the built-in
+        # integration; tell the user why the cameras are gone.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_DATA_CHANGED,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_DATA_CHANGED,
+            translation_placeholders={"issues_url": ISSUES_URL},
+            learn_more_url=ISSUES_URL,
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_DATA_CHANGED)
     return found
 
 

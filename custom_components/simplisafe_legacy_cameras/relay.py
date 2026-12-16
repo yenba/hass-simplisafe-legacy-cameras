@@ -226,17 +226,24 @@ class SharedFlvStream:
     """One camera's FLV stream, shared by all of its local consumers."""
 
     def __init__(
-        self, name: str, open_upstream: Callable[[], Awaitable[ClientResponse]]
+        self,
+        name: str | Callable[[], str],
+        open_upstream: Callable[[], Awaitable[ClientResponse]],
     ) -> None:
         """Initialize.
 
         open_upstream connects to SimpliSafe; its exceptions are passed on
-        to the consumers that were waiting for the connection. name is
-        only used in log messages.
+        to the consumers that were waiting for the connection. name, or the
+        function that returns it, is only used in log messages.
         """
-        self.name = name
+        self._name = name
         self._open_upstream = open_upstream
         self._run: _Run | None = None
+
+    @property
+    def name(self) -> str:
+        """Return the name used in log messages."""
+        return self._name() if callable(self._name) else self._name
 
     @property
     def connected(self) -> bool:

@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import re
+import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -21,7 +22,10 @@ from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.util import dt as dt_util
@@ -30,11 +34,13 @@ from .const import (
     DEFAULT_WIDTH,
     DOMAIN,
     EVENT_PICTURE_RETRY_DELAYS,
+    FAILURE_BACKOFF_SECONDS,
     LOGGER,
+    SIGNAL_PICTURE_SAVED,
     SIMPLISAFE_EVENT_TOPIC,
     SNAPSHOT_MAX_BYTES,
 )
-from .media import SNAPSHOT_TIMEOUT, MediaError, async_open_media
+from .media import SNAPSHOT_TIMEOUT, MediaError, async_open_media, is_simplisafe_url
 from .simplisafe import CameraRef, async_find_legacy_cameras, async_find_target
 
 _JPEG_START = b"\xff\xd8"
@@ -67,17 +73,7 @@ EVENT_PICTURES = (
 )
 
 
-def is_simplisafe_url(url: str) -> bool:
-    """Return whether a URL is HTTPS on a SimpliSafe host.
-
-    The account's token is sent with the request, so it must never go to
-    any other host, whatever an event says.
-    """
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    return parts.scheme == "https" and (
-        host == "simplisafe.com" or host.endswith(".simplisafe.com")
-    )
+__all__ = ["is_simplisafe_url"]
 
 
 def event_image_url(event: WebsocketEvent) -> str | None:
@@ -90,13 +86,20 @@ def event_image_url(event: WebsocketEvent) -> str | None:
 
 
 def sized_picture_url(url: str, width: int) -> str | None:
-    """Return the link that asks for a picture `width` wide, if it can be made."""
-    parts = urlsplit(_URL_TEMPLATE.sub("", url))
+    """Return the link that asks for a picture `width` wide, if it can be made.
+
+    The new link is checked again: removing a template can change the host.
+    """
+    try:
+        parts = urlsplit(_URL_TEMPLATE.sub("", url))
+    except ValueError:
+        return None
     query = parse_qsl(parts.query, keep_blank_values=True)
     if any(key == _WIDTH_PARAM for key, _ in query):
         return None
     new_query = urlencode([*query, (_WIDTH_PARAM, str(width))])
-    return urlunsplit(parts._replace(query=new_query))
+    sized = urlunsplit(parts._replace(query=new_query))
+    return sized if is_simplisafe_url(sized) else None
 
 
 def jpeg_size(data: bytes) -> tuple[int, int] | None:
@@ -197,6 +200,12 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
         # One download per event. A new event does not cancel an older one,
         # so every event's picture is kept even when events come quickly.
         self._fetch_tasks: set[asyncio.Task[None]] = set()
+        # After SimpliSafe refuses a download as rate limited, every fetch of
+        # this entity waits until this time (time.monotonic()).
+        self._retry_after = 0.0
+        # Whether asking for the wide picture works for this camera: None
+        # until known. Once known, one request per try is enough.
+        self._wide_works: bool | None = None
 
     @property
     def available(self) -> bool:
@@ -265,47 +274,76 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
     async def _async_fetch_new(self, url: str, taken_at: datetime) -> None:
         """Download a new picture, waiting while SimpliSafe finishes saving it."""
         error: MediaError | None = None
+        wide_url = sized_picture_url(url, DEFAULT_WIDTH)
         for delay in EVENT_PICTURE_RETRY_DELAYS:
             await asyncio.sleep(delay)
+            # Wait out a rate limit that any download of this entity hit.
+            if (wait := self._retry_after - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
+            first_url = wide_url if wide_url and self._wide_works else url
             try:
-                image = await self._async_download(url)
+                image = await self._async_download(first_url)
             except MediaError as err:
                 error = err
+                if err.rate_limited:
+                    self._retry_after = time.monotonic() + FAILURE_BACKOFF_SECONDS
+                    LOGGER.debug(
+                        "SimpliSafe is rate limiting pictures for %s; waiting %s s",
+                        self.entity_id,
+                        FAILURE_BACKOFF_SECONDS,
+                    )
                 continue
             except Exception:
                 LOGGER.exception(
                     "Unexpected error getting the picture for %s", self.entity_id
                 )
                 return
-            url, image = await self._async_widest(url, image)
+            picture_url = first_url
+            if first_url == url and wide_url and self._wide_works is None:
+                picture_url, image = await self._async_widest(url, wide_url, image)
+            # Save first, so the timeline card finds the file when the state
+            # change makes it reload.
+            saved = await self._async_archive(image, taken_at)
             # A slow download for an older event must not replace a newer picture.
             shown = self._attr_image_last_updated
             if shown is None or taken_at >= shown:
-                self._url = url
+                self._url = picture_url
                 self._image = image
                 self._attr_image_last_updated = taken_at
                 self.async_write_ha_state()
                 LOGGER.debug("Saved a new picture for %s", self.entity_id)
-            await self._async_archive(image, taken_at)
+            if saved:
+                async_dispatcher_send(
+                    self.hass, SIGNAL_PICTURE_SAVED, self._ref.camera_id
+                )
             return
         LOGGER.debug("Could not get the picture for %s: %s", self.entity_id, error)
 
-    async def _async_archive(self, image: bytes, taken_at: datetime) -> None:
-        """Keep the picture in the media folder when the user turned that on."""
+    async def _async_archive(self, image: bytes, taken_at: datetime) -> bool:
+        """Keep the picture in the media folder when the user turned that on.
+
+        Return whether it was saved.
+        """
         data = self.hass.data.get(DOMAIN)
         if data is None or (archive := data.archive) is None:
-            return
+            return False
         try:
             await archive.async_save(
                 self._ref.camera_id, self._kind.archive_name, taken_at, image
             )
-        except OSError as err:
+        except (OSError, ValueError) as err:
             LOGGER.warning("Could not keep the picture for %s: %s", self.entity_id, err)
+            return False
+        return True
 
-    async def _async_widest(self, url: str, image: bytes) -> tuple[str, bytes]:
-        """Ask for a wider copy of a picture that is ready; keep the wider one."""
-        if (sized_url := sized_picture_url(url, DEFAULT_WIDTH)) is None:
-            return url, image
+    async def _async_widest(
+        self, url: str, sized_url: str, image: bytes
+    ) -> tuple[str, bytes]:
+        """Ask for a wider copy of a picture that is ready; keep the wider one.
+
+        The answer is remembered, so later events ask for the wide picture
+        first (or not at all) and need one request instead of two.
+        """
         size = jpeg_size(image)
         try:
             sized_image = await self._async_download(sized_url)
@@ -321,11 +359,16 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
             DEFAULT_WIDTH,
         )
         if sized_size and (size is None or sized_size[0] > size[0]):
+            self._wide_works = True
             return sized_url, sized_image
+        self._wide_works = False
         return url, image
 
     async def _async_download(self, url: str) -> bytes:
-        """Return the JPEG at a SimpliSafe URL."""
+        """Return the JPEG at a SimpliSafe URL.
+
+        async_open_media checks the host again before the token is sent.
+        """
         if (target := async_find_target(self.hass, self._ref)) is None:
             raise MediaError("The camera is not available")
         response = await async_open_media(

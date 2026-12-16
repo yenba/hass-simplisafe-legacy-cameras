@@ -25,11 +25,17 @@
     "step": {
       "init": {
         "title": "Event pictures",
-        "description": "Save the picture from each motion and doorbell event in Home Assistant's media folder, so you can scroll back through them in the timeline card or under Media. Pictures older than this many days are deleted. 0 saves nothing.",
+        "description": "Save the picture from each motion and doorbell event in Home Assistant's media folder, so you can scroll back through them in the timeline card or under Media. Pictures older than this many days are deleted. 0 saves nothing; the most is 3650 (ten years).",
         "data": {
           "keep_days": "Days to keep pictures"
         }
       }
+    }
+  },
+  "issues": {
+    "simplisafe_data_changed": {
+      "title": "SimpliSafe Legacy Cameras cannot read the SimpliSafe integration",
+      "description": "The built-in SimpliSafe integration's data is not in the form SimpliSafe Legacy Cameras expects, so its cameras were skipped. This usually happens after a Home Assistant update. Look for an update of SimpliSafe Legacy Cameras, or report it at {issues_url}."
     }
   }
 }

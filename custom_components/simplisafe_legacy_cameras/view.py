@@ -19,9 +19,18 @@ from homeassistant.components.http import HomeAssistantView
 
 from .const import DOMAIN, LOGGER, STREAM_QUERY_KEY, STREAM_VIEW_URL
 
-# Headers a proxy adds. go2rtc and the stream worker never send them, so a
-# request that has one came through a proxy and is refused.
-_PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
+# Headers a proxy or tunnel adds. go2rtc and the stream worker never send
+# them, so a request that has one came through a proxy and is refused.
+_PROXY_HEADERS = (
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "Forwarded",
+    "X-Real-IP",
+    "CF-Connecting-IP",
+    "True-Client-IP",
+    "Via",
+)
 
 if TYPE_CHECKING:
     from .camera import SimpliSafeLegacyCamera
@@ -69,9 +78,11 @@ class StreamRegistry:
 
     def get(self, token: str) -> SimpliSafeLegacyCamera | None:
         """Return the camera for a token, comparing in constant time."""
+        # compare_digest refuses str with non-ASCII characters; bytes work.
+        given = token.encode()
         found = None
         for known, camera in self._cameras.items():
-            if secrets.compare_digest(known, token):
+            if secrets.compare_digest(known.encode(), given):
                 found = camera
         return found
 

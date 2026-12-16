@@ -17,6 +17,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    CAMERA_UNIQUE_ID_SUFFIX,
     DEFAULT_WIDTH,
     DOMAIN,
     FAILURE_BACKOFF_SECONDS,
@@ -44,22 +45,38 @@ from .view import StreamRegistry
 
 _HOME_STATES = {SystemStates.HOME, SystemStates.HOME_COUNT}
 _AWAY_STATES = {SystemStates.AWAY, SystemStates.AWAY_COUNT}
+# States that only happen while the system is armed, in home or away mode
+# (the state does not say which).
+_ARMED_STATES = {
+    SystemStates.ALARM,
+    SystemStates.ALARM_COUNT,
+    SystemStates.ENTRY_DELAY,
+    SystemStates.EXIT_DELAY,
+}
 
 
 def shutter_is_closed(camera: SimplipyCamera, state: SystemStates) -> bool:
-    """Return whether the privacy shutter is set to be closed in this state.
+    """Return whether the privacy shutter may be set to be closed in this state.
 
     Asking for a picture while the shutter is closed would open it, so
-    snapshots are skipped then (as homebridge-simplisafe3 does). States other
-    than off, home and away, such as an alarm, are left to the camera.
+    snapshots are skipped then (as homebridge-simplisafe3 does). When the
+    state does not say which rule applies, the shutter counts as closed
+    unless every rule that could apply leaves it open: an alarm or a delay
+    uses the home and away rules, and an error, test or unknown state uses
+    all three.
     """
+    open_when_off = camera.shutter_open_when_off
+    open_when_home = camera.shutter_open_when_home
+    open_when_away = camera.shutter_open_when_away
     if state is SystemStates.OFF:
-        return not camera.shutter_open_when_off
+        return not open_when_off
     if state in _HOME_STATES:
-        return not camera.shutter_open_when_home
+        return not open_when_home
     if state in _AWAY_STATES:
-        return not camera.shutter_open_when_away
-    return False
+        return not open_when_away
+    if state in _ARMED_STATES:
+        return not (open_when_home and open_when_away)
+    return not (open_when_off and open_when_home and open_when_away)
 
 
 async def async_setup_entry(
@@ -69,9 +86,23 @@ async def async_setup_entry(
 ) -> None:
     """Add a camera entity for every legacy SimpliSafe camera."""
     registry: StreamRegistry = hass.data[DOMAIN].streams
-    async_add_entities(
+    cameras = [
         SimpliSafeLegacyCamera(registry, ref) for ref in async_find_legacy_cameras(hass)
-    )
+    ]
+    # Each camera gets its stream token before it is added, because the
+    # camera base class asks stream_source() for a WebRTC provider while it
+    # is being added. Tokens of cameras that are never added (for example
+    # disabled ones) are removed when the entry unloads.
+    for camera in cameras:
+        camera.async_issue_token()
+
+    @callback
+    def _async_forget_tokens() -> None:
+        for camera in cameras:
+            camera.async_forget_token()
+
+    entry.async_on_unload(_async_forget_tokens)
+    async_add_entities(cameras)
 
 
 class SimpliSafeLegacyCamera(Camera):
@@ -95,15 +126,22 @@ class SimpliSafeLegacyCamera(Camera):
         self._camera_id = ref.camera_id
         self._token: str | None = None
         self._last_available: bool | None = None
-        self._attr_unique_id = f"{ref.camera_id}-legacy-camera"
+        self._attr_unique_id = f"{ref.camera_id}{CAMERA_UNIQUE_ID_SUFFIX}"
         self.device_entry = ref.device
 
         self._snapshot: bytes | None = None
         self._snapshot_at = 0.0
-        self._retry_after = 0.0
+        # Snapshots and the live stream back off separately, so a failed
+        # snapshot does not block live view. A 403 (rate limiting) sets both.
+        self._snapshot_retry_after = 0.0
+        self._stream_retry_after = 0.0
         self._snapshot_lock = asyncio.Lock()
-        self._shared = SharedFlvStream("a camera", self._async_open_flv)
+        self._shared = SharedFlvStream(self._log_name, self._async_open_flv)
         self._viewer_count = 0
+
+    def _log_name(self) -> str:
+        """Return the name used for this camera in log messages."""
+        return self.entity_id or f"the camera on {self._ref.device.name or 'a device'}"
 
     @callback
     def _async_target(self) -> Target | None:
@@ -118,24 +156,28 @@ class SimpliSafeLegacyCamera(Camera):
         status = target.system.camera_data.get(self._camera_id, {}).get("status")
         return status == "online"
 
-    async def async_internal_added_to_hass(self) -> None:
-        """Give the camera its stream token.
-
-        This runs before the camera's own setup, which asks stream_source()
-        to pick a WebRTC provider (go2rtc). An entity that is never added
-        (for example a disabled one) never gets a token.
-        """
+    @callback
+    def async_issue_token(self) -> None:
+        """Give the camera a stream token, if it has none."""
         if self._token is None:
             self._token = self._registry.add(self)
-        self.async_on_remove(self._async_forget_token)
-        self.async_on_remove(self._shared.close)
-        await super().async_internal_added_to_hass()
+
+    @callback
+    def async_forget_token(self) -> None:
+        """Remove the camera's stream token."""
+        if self._token is not None:
+            self._registry.remove(self._token)
+            self._token = None
 
     async def async_added_to_hass(self) -> None:
         """Follow the built-in integration's updates."""
         await super().async_added_to_hass()
-        self._shared.name = self.entity_id
         self._last_available = self.available
+        if self._token is None:
+            # Added again after a removal: the provider was chosen without a
+            # stream source, so choose again now that there is one.
+            self.async_issue_token()
+            await self.async_refresh_providers(write_state=False)
 
         entry = self.hass.config_entries.async_get_entry(self._source_entry_id)
         coordinator = getattr(getattr(entry, "runtime_data", None), "coordinator", None)
@@ -143,6 +185,12 @@ class SimpliSafeLegacyCamera(Camera):
             self.async_on_remove(
                 coordinator.async_add_listener(self._async_handle_update)
             )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop the stream and remove the token."""
+        self.async_forget_token()
+        self._shared.close()
+        await super().async_will_remove_from_hass()
 
     @callback
     def _async_handle_update(self) -> None:
@@ -153,17 +201,17 @@ class SimpliSafeLegacyCamera(Camera):
         """
         available = self.available
         if available != self._last_available:
+            if self._last_available is not None:
+                LOGGER.info(
+                    "%s is %s",
+                    self.entity_id,
+                    "back online" if available else "offline or not available",
+                )
             self._last_available = available
             # async_refresh_providers also writes the state.
             self.hass.async_create_task(self.async_refresh_providers())
             return
         self.async_write_ha_state()
-
-    @callback
-    def _async_forget_token(self) -> None:
-        if self._token is not None:
-            self._registry.remove(self._token)
-            self._token = None
 
     def _local_base_url(self) -> str:
         """Return the URL go2rtc and the stream worker use to reach us."""
@@ -195,7 +243,7 @@ class SimpliSafeLegacyCamera(Camera):
                 STREAM_TIMEOUT,
             )
         except MediaError as err:
-            self._note_failure(err)
+            self._note_failure(err, stream=True)
             raise
 
     async def async_relay_stream(self, request: web.Request) -> web.StreamResponse:
@@ -208,7 +256,7 @@ class SimpliSafeLegacyCamera(Camera):
         shared = self._shared.connected
         # After a failure, wait before asking SimpliSafe again, but anyone may
         # join a stream that is already open.
-        if not shared and time.monotonic() < self._retry_after:
+        if not shared and time.monotonic() < self._stream_retry_after:
             raise web.HTTPServiceUnavailable
 
         try:
@@ -233,7 +281,11 @@ class SimpliSafeLegacyCamera(Camera):
         )
         started = time.monotonic()
         response = web.StreamResponse(
-            headers={"Content-Type": "video/x-flv", "Cache-Control": "no-store"}
+            headers={
+                "Content-Type": "video/x-flv",
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+            }
         )
         reason = None
         try:
@@ -261,9 +313,17 @@ class SimpliSafeLegacyCamera(Camera):
             )
         return response
 
-    def _note_failure(self, err: MediaError) -> None:
-        """Back off after a failure so nothing hammers SimpliSafe."""
-        self._retry_after = time.monotonic() + FAILURE_BACKOFF_SECONDS
+    def _note_failure(self, err: MediaError, *, stream: bool) -> None:
+        """Back off after a failure so nothing hammers SimpliSafe.
+
+        A rate limit applies to the whole account, so it stops both snapshots
+        and new streams; other failures only stop the same kind of request.
+        """
+        retry_after = time.monotonic() + FAILURE_BACKOFF_SECONDS
+        if stream or err.rate_limited:
+            self._stream_retry_after = retry_after
+        if not stream or err.rate_limited:
+            self._snapshot_retry_after = retry_after
         if err.rate_limited:
             LOGGER.warning(
                 "SimpliSafe refused a request for %s (HTTP 403, usually rate "
@@ -278,15 +338,16 @@ class SimpliSafeLegacyCamera(Camera):
         """Return a recent still image.
 
         Dashboards ask for stills every few seconds, so one picture is reused
-        for a while to avoid waking the camera each time.
+        for a while to avoid waking the camera each time. It is always fetched
+        at the full width; Home Assistant scales it when a size is asked for.
         """
         async with self._snapshot_lock:
             now = time.monotonic()
             if self._snapshot and now - self._snapshot_at < SNAPSHOT_CACHE_SECONDS:
                 return self._snapshot
-            if now < self._retry_after:
+            if now < self._snapshot_retry_after:
                 return self._snapshot
-            if (target := self._async_target()) is None:
+            if (target := self._async_target()) is None or not self.available:
                 return self._snapshot
             if shutter_is_closed(target.camera, target.system.state):
                 LOGGER.debug(
@@ -299,10 +360,10 @@ class SimpliSafeLegacyCamera(Camera):
                     async_get_clientsession(self.hass),
                     target.api,
                     self._camera_id,
-                    width or DEFAULT_WIDTH,
+                    DEFAULT_WIDTH,
                 )
             except MediaError as err:
-                self._note_failure(err)
+                self._note_failure(err, stream=False)
                 LOGGER.debug("Snapshot failed for %s: %s", self.entity_id, err)
                 return self._snapshot
 

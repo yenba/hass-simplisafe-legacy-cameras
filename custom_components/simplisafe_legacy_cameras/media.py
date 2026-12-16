@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
 
-from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout, hdrs
 from simplipy.api import API
 from simplipy.const import DEFAULT_USER_AGENT
 from simplipy.errors import SimplipyError
@@ -19,6 +19,10 @@ from .const import (
 
 _SOI = b"\xff\xd8"
 _EOI = b"\xff\xd9"
+
+# Redirects are followed by hand, so the token is only sent to SimpliSafe.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 10  # The limit aiohttp uses when it follows redirects itself.
 
 STREAM_TIMEOUT = ClientTimeout(
     total=None,
@@ -41,6 +45,27 @@ class MediaError(Exception):
         """Return whether SimpliSafe refused the request as rate limited."""
         # homebridge-simplisafe3 treats 403 from SimpliSafe as rate limiting.
         return self.status == 403
+
+
+def is_simplisafe_url(url: str) -> bool:
+    """Return whether a URL is HTTPS on a SimpliSafe host.
+
+    The account's token is sent with the request, so it must never go to
+    any other host, whatever an event or a redirect says. Links with a user
+    part, a port or characters that parsers disagree on are refused.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or port not in (None, 443):
+        return False
+    netloc = parts.netloc
+    if any(char in netloc for char in "@\\{}%") or not netloc.isascii():
+        return False
+    host = (parts.hostname or "").lower()
+    return host == "simplisafe.com" or host.endswith(".simplisafe.com")
 
 
 def flv_url(camera_uuid: str, width: int) -> str:
@@ -74,14 +99,20 @@ async def async_open_media(
 ) -> ClientResponse:
     """Open a media URL with the account's token, refreshing it once on 401.
 
-    The caller must release the returned response.
+    The URL must be a SimpliSafe one. Redirects are followed only to other
+    SimpliSafe HTTPS URLs. The caller must release the returned response.
     """
-    for attempt in range(2):
+    if not is_simplisafe_url(url):
+        raise MediaError("Not a SimpliSafe link")
+    refreshed = False
+    redirects = 0
+    while True:
         if not api.access_token:
-            if attempt == 0:
-                await _async_refresh_token(api)
-                continue
-            raise MediaError("Not logged in to SimpliSafe", 401)
+            if refreshed:
+                raise MediaError("Not logged in to SimpliSafe", 401)
+            refreshed = True
+            await _async_refresh_token(api)
+            continue
         try:
             response = await session.get(
                 url,
@@ -90,6 +121,7 @@ async def async_open_media(
                     "User-Agent": DEFAULT_USER_AGENT,
                 },
                 timeout=client_timeout,
+                allow_redirects=False,
             )
         except (ClientError, TimeoutError) as err:
             raise MediaError(f"Media request failed: {type(err).__name__}") from err
@@ -98,13 +130,24 @@ async def async_open_media(
             return response
 
         status = response.status
+        location = response.headers.get(hdrs.LOCATION)
         response.release()
-        if status == 401 and attempt == 0:
+        if status in _REDIRECT_STATUSES and location:
+            next_url = urljoin(url, location)
+            if not is_simplisafe_url(next_url):
+                raise MediaError(
+                    f"Media server redirected away (HTTP {status})", status
+                )
+            redirects += 1
+            if redirects > _MAX_REDIRECTS:
+                raise MediaError("Media server redirected too many times", status)
+            url = next_url
+            continue
+        if status == 401 and not refreshed:
+            refreshed = True
             await _async_refresh_token(api)
             continue
         raise MediaError(f"Media server returned HTTP {status}", status)
-
-    raise MediaError("Media server kept refusing the login", 401)
 
 
 class JpegFrameFinder:
@@ -115,6 +158,9 @@ class JpegFrameFinder:
         self._buffer = bytearray()
         self._started = False
         self._seen = 0
+        # Where to resume looking for the end marker, so each chunk is
+        # searched once.
+        self._search_from = len(_SOI)
         self._max_bytes = max_bytes
 
     def feed(self, chunk: bytes) -> bytes | None:
@@ -133,8 +179,10 @@ class JpegFrameFinder:
             del self._buffer[:start]
             self._started = True
 
-        end = self._buffer.find(_EOI, len(_SOI))
+        end = self._buffer.find(_EOI, self._search_from)
         if end == -1:
+            # The marker may start in the last byte seen so far.
+            self._search_from = max(len(_SOI), len(self._buffer) - 1)
             return None
         return bytes(self._buffer[: end + len(_EOI)])
 

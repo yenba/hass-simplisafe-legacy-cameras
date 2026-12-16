@@ -1,4 +1,4 @@
-"""The websocket command the timeline card uses to list saved pictures."""
+"""The websocket commands the timeline card uses to list saved pictures."""
 
 from __future__ import annotations
 
@@ -8,20 +8,24 @@ from urllib.parse import quote
 
 import probatio
 
+from homeassistant.auth.permissions.const import POLICY_READ
 from homeassistant.components import websocket_api
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import CAMERA_UNIQUE_ID_SUFFIX, DOMAIN, SIGNAL_PICTURE_SAVED
+from .image import EVENT_PICTURES
 
 if TYPE_CHECKING:
     from .archive import PictureArchive
 
 # Signed picture links stop working after this; the card asks again sooner.
 LINK_LIFETIME = timedelta(hours=1)
-_UNIQUE_ID_SUFFIXES = ("-legacy-camera", "-last_motion", "-last_ring")
+_PICTURE_SUFFIXES = tuple(f"-{kind.key}" for kind in EVENT_PICTURES)
+_UNIQUE_ID_SUFFIXES = (CAMERA_UNIQUE_ID_SUFFIX, *_PICTURE_SUFFIXES)
 
 
 def camera_id_for_entity(hass: HomeAssistant, entity_id: str) -> str | None:
@@ -39,7 +43,7 @@ def _picture_entities(hass: HomeAssistant, camera_id: str) -> list[str]:
     registry = er.async_get(hass)
     return [
         entity_id
-        for suffix in _UNIQUE_ID_SUFFIXES[1:]
+        for suffix in _PICTURE_SUFFIXES
         if (
             entity_id := registry.async_get_entity_id(
                 "image", DOMAIN, f"{camera_id}{suffix}"
@@ -52,6 +56,31 @@ def _picture_entities(hass: HomeAssistant, camera_id: str) -> list[str]:
 def async_register(hass: HomeAssistant) -> None:
     """Register the command."""
     websocket_api.async_register_command(hass, ws_list_pictures)
+    websocket_api.async_register_command(hass, ws_subscribe_pictures)
+
+
+def _camera_id_for_message(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> str | None:
+    """Return the camera ID for a request, or send an error and return None.
+
+    The user must be allowed to read the entity; with entity permissions in
+    use, other users get the same answer as for an unknown entity.
+    """
+    entity_id = msg["entity_id"]
+    if not connection.user.permissions.check_entity(entity_id, POLICY_READ):
+        connection.send_error(
+            msg["id"], websocket_api.ERR_UNAUTHORIZED, "Not allowed to read this entity"
+        )
+        return None
+    if (camera_id := camera_id_for_entity(hass, entity_id)) is None:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_NOT_FOUND,
+            "Not a SimpliSafe Legacy Cameras entity",
+        )
+        return None
+    return camera_id
 
 
 @websocket_api.websocket_command(
@@ -71,12 +100,7 @@ async def ws_list_pictures(
     msg: dict[str, Any],
 ) -> None:
     """List a camera's saved pictures, newest first."""
-    if (camera_id := camera_id_for_entity(hass, msg["entity_id"])) is None:
-        connection.send_error(
-            msg["id"],
-            websocket_api.ERR_NOT_FOUND,
-            "Not a SimpliSafe Legacy Cameras entity",
-        )
+    if (camera_id := _camera_id_for_message(hass, connection, msg)) is None:
         return
     before = None
     if "before" in msg:
@@ -114,3 +138,30 @@ async def ws_list_pictures(
             for picture in pictures
         ]
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{DOMAIN}/subscribe_pictures",
+        probatio.Required("entity_id"): str,
+    }
+)
+@callback
+def ws_subscribe_pictures(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Send an empty event each time a picture of the camera is saved."""
+    if (camera_id := _camera_id_for_message(hass, connection, msg)) is None:
+        return
+
+    @callback
+    def _async_saved(saved_camera_id: str) -> None:
+        if saved_camera_id == camera_id:
+            connection.send_message(websocket_api.event_message(msg["id"], {}))
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, SIGNAL_PICTURE_SAVED, _async_saved
+    )
+    connection.send_result(msg["id"])
