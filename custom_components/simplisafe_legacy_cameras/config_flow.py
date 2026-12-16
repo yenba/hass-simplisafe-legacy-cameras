@@ -15,7 +15,13 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS, DOMAIN, SIMPLISAFE_DOMAIN
+from .const import (
+    CONF_KEEP_DAYS,
+    DEFAULT_KEEP_DAYS,
+    DOMAIN,
+    MAX_KEEP_DAYS,
+    SIMPLISAFE_DOMAIN,
+)
 
 
 class SimpliSafeLegacyCamerasConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -58,13 +64,14 @@ class OptionsFlowHandler(OptionsFlowWithReload):
                     selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=0,
+                            max=MAX_KEEP_DAYS,
                             step=1,
                             mode=selector.NumberSelectorMode.BOX,
                             unit_of_measurement="days",
                         )
                     ),
                     probatio.Coerce(int),
-                    probatio.Range(min=0),
+                    probatio.Range(min=0, max=MAX_KEEP_DAYS),
                 )
             }
         )

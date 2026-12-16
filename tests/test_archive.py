@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,7 +21,9 @@ from custom_components.simplisafe_legacy_cameras.const import (
     DOMAIN,
     SIMPLISAFE_EVENT_TOPIC,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.auth.permissions import AbstractPermissions
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
@@ -253,3 +256,171 @@ async def test_list_needs_one_of_our_entities(
     response = await client.receive_json()
     assert response["success"] is False
     assert response["error"]["code"] == "not_found"
+
+
+async def test_odd_day_folders_are_skipped(
+    hass: HomeAssistant, media_dir: Path
+) -> None:
+    """A folder named like a date that is not one stops nothing (BUG-03)."""
+    archive = PictureArchive.from_config(hass, 30)
+    assert archive is not None
+    await archive.async_save(LEGACY_UUID, "motion", NOW - timedelta(hours=1), JPEG)
+    camera_dir = media_dir / DOMAIN / LEGACY_UUID
+    for name in ("2026-13-45", "0000-00-00", "9999-99-99"):
+        (camera_dir / name).mkdir()
+    (camera_dir / "2027-01-14").write_text("a file, not a folder")
+    assert len(await archive.async_list(LEGACY_UUID, None, 10)) == 1
+    await archive.async_prune()
+    assert (camera_dir / "2026-13-45").is_dir()
+
+
+@pytest.mark.parametrize("keep_days", [3650, 999_999, 10**12])
+async def test_large_days_to_keep_do_not_crash(
+    hass: HomeAssistant, keep_days: int
+) -> None:
+    """Huge values are capped instead of overflowing the date (BUG-04)."""
+    archive = PictureArchive.from_config(hass, keep_days)
+    assert archive is not None
+    assert archive.keep_days == 3650
+    await archive.async_save(LEGACY_UUID, "motion", NOW, JPEG)
+    await archive.async_prune()
+    assert len(await archive.async_list(LEGACY_UUID, None, 10)) == 1
+
+
+async def test_prune_deletes_only_its_own_files(
+    hass: HomeAssistant, media_dir: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Other pictures and linked folders are left alone (BUG-10)."""
+    archive = PictureArchive.from_config(hass, 1)
+    assert archive is not None
+    old = NOW - timedelta(days=3)
+    await archive.async_save(LEGACY_UUID, "motion", old, JPEG)
+    day = media_dir / DOMAIN / LEGACY_UUID / old.date().isoformat()
+    (day / "keep-this.jpg").write_bytes(JPEG)
+    (day / "tmpab_cd123.part").write_bytes(b"left by 0.2.2")
+
+    # A camera folder that links somewhere else is not pruned.
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    elsewhere_day = elsewhere / old.date().isoformat()
+    elsewhere_day.mkdir()
+    (elsewhere_day / "20270112T080000Z_motion.jpg").write_bytes(JPEG)
+    (media_dir / DOMAIN / "00000000-0000-4000-8000-00000000d00f").symlink_to(elsewhere)
+
+    await archive.async_prune()
+    assert sorted(p.name for p in day.iterdir()) == ["keep-this.jpg"]
+    assert (elsewhere_day / "20270112T080000Z_motion.jpg").exists()
+
+
+async def test_stale_part_files_are_removed(
+    hass: HomeAssistant, media_dir: Path
+) -> None:
+    """Unfinished files from an earlier run are removed, even today."""
+    archive = PictureArchive.from_config(hass, 30)
+    assert archive is not None
+    await archive.async_save(LEGACY_UUID, "motion", NOW, JPEG)
+    day = media_dir / DOMAIN / LEGACY_UUID / "2027-01-15"
+    stale = day / "20270115T080000Z_motion.jpg.0123456789abcdef.part"
+    fresh = day / "20270115T090000Z_motion.jpg.fedcba9876543210.part"
+    stale.write_bytes(b"x")
+    fresh.write_bytes(b"x")
+    # Time is frozen in these tests, so set the times around the start.
+    started = archive._started
+    os.utime(stale, (started - 3600, started - 3600))
+    os.utime(fresh, (started + 1, started + 1))
+    await archive.async_prune()
+    assert not stale.exists()
+    assert fresh.exists()
+    assert len(await archive.async_list(LEGACY_UUID, None, 10)) == 1
+
+
+async def test_saved_pictures_follow_the_umask(
+    hass: HomeAssistant, media_dir: Path
+) -> None:
+    """Pictures get the usual permissions, not 0600 (BUG-11)."""
+    archive = PictureArchive.from_config(hass, 30)
+    assert archive is not None
+    old_umask = os.umask(0o022)
+    try:
+        await archive.async_save(LEGACY_UUID, "motion", NOW, JPEG)
+    finally:
+        os.umask(old_umask)
+    [picture] = (media_dir / DOMAIN / LEGACY_UUID).rglob("*.jpg")
+    assert picture.stat().st_mode & 0o777 == 0o644
+
+
+async def test_picture_is_saved_before_the_state_changes(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    media_dir: Path,
+) -> None:
+    """The card reloads on the state change, so the file is there first (BUG-08)."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    seen: list[bool] = []
+
+    @callback
+    def _changed(event: Event) -> None:
+        if event.data["entity_id"] == "image.front_door_last_motion":
+            seen.append((media_dir / EVENT_FILE).exists())
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _changed)
+    await _send(hass, make_event())
+    assert seen == [True]
+
+
+async def test_card_hears_about_saved_pictures(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """A subscription gets a message for each saved picture, even an older one."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": f"{DOMAIN}/subscribe_pictures", "entity_id": "camera.front_door"}
+    )
+    assert (await client.receive_json())["success"]
+
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    await _send(hass, make_event())
+    assert (await client.receive_json())["type"] == "event"
+    # A late picture for an older event does not change the entity's state.
+    await _send(hass, make_event(timestamp=EVENT_TIME - 600))
+    assert (await client.receive_json())["type"] == "event"
+
+
+@pytest.mark.parametrize("command", ["pictures", "subscribe_pictures"])
+async def test_entity_permission_is_checked(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    hass_ws_client: WebSocketGenerator,
+    command: str,
+) -> None:
+    """A user who may not read the camera gets nothing (SEC-03)."""
+    client = await hass_ws_client(hass)
+    with patch.object(AbstractPermissions, "check_entity", return_value=False):
+        await client.send_json_auto_id(
+            {"type": f"{DOMAIN}/{command}", "entity_id": "camera.front_door"}
+        )
+        response = await client.receive_json()
+    assert response["success"] is False
+    assert response["error"]["code"] == "unauthorized"
+
+
+async def test_save_error_is_handled(
+    hass: HomeAssistant,
+    simplisafe_entry: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A camera ID the archive refuses is logged, not raised (BUG-12)."""
+    await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
+    aioclient_mock.get(PICTURE_URL, content=JPEG)
+    with patch.object(
+        PictureArchive, "async_save", side_effect=ValueError("Not a camera ID")
+    ):
+        await _send(hass, make_event())
+    assert "Could not keep the picture" in caplog.text
+    assert hass.states.get("image.front_door_last_motion").state != "unknown"

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 import weakref
 
-from homeassistant.components.frontend import add_extra_js_url
+from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
@@ -48,6 +48,8 @@ class DomainData:
 
     streams: StreamRegistry = field(default_factory=StreamRegistry)
     view_registered: bool = False
+    # The card's link with its version, once the card is served.
+    card_url: str | None = None
     # Saved event pictures; None while saving is off.
     archive: PictureArchive | None = None
 
@@ -78,10 +80,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data: DomainData = hass.data.setdefault(DOMAIN, DomainData())
     if not data.view_registered:
         # Routes cannot be removed, so they are registered once per run.
+        # While the entry is unloaded they answer 404 or with no pictures.
         hass.http.register_view(LegacyCameraStreamView(data.streams))
-        await _async_register_card(hass)
+        data.card_url = await _async_register_card(hass)
         websocket_api.async_register(hass)
         data.view_registered = True
+    if (card_url := data.card_url) is not None:
+        # Dashboards load the card only while the integration is set up.
+        add_extra_js_url(hass, card_url)
+        entry.async_on_unload(lambda: remove_extra_js_url(hass, card_url))
 
     data.archive = PictureArchive.from_config(
         hass, int(entry.options.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS))
@@ -129,10 +136,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return unloaded
 
 
-async def _async_register_card(hass: HomeAssistant) -> None:
-    """Serve the timeline card and load it on every dashboard."""
+async def _async_register_card(hass: HomeAssistant) -> str | None:
+    """Serve the timeline card; return the link dashboards load it from."""
     if "frontend" not in hass.config.components:
-        return
+        return None
     manifest = await hass.async_add_executor_job(
         (Path(__file__).parent / "manifest.json").read_text
     )
@@ -141,4 +148,4 @@ async def _async_register_card(hass: HomeAssistant) -> None:
         [StaticPathConfig(CARD_URL, str(_CARD_FILE), cache_headers=False)]
     )
     # The version in the link makes browsers fetch the card again after updates.
-    add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+    return f"{CARD_URL}?v={version}"

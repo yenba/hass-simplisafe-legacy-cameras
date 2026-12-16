@@ -58,6 +58,17 @@ EVENT_PICTURE_RETRY_DELAYS: Final = (20, 10, 10, 10, 15, 30, 60)
 # 0 keeps none, so nothing is written to disk unless the user turns it on.
 CONF_KEEP_DAYS: Final = "keep_days"
 DEFAULT_KEEP_DAYS: Final = 0
+# Upper limit for the option, ten years. Much larger values overflow the
+# date arithmetic (about 740,000 days reaches year 1).
+MAX_KEEP_DAYS: Final = 3650
+
+# The camera entity's unique ID is the camera ID plus this. Event pictures
+# add "-" and their kind (image.EVENT_PICTURES).
+CAMERA_UNIQUE_ID_SUFFIX: Final = "-legacy-camera"
+
+# Sent with the camera ID each time a picture is saved to the media folder,
+# so the timeline card can show it at once.
+SIGNAL_PICTURE_SAVED: Final = f"{DOMAIN}_picture_saved"
 
 # Where the timeline card is served from.
 CARD_URL: Final = f"/{DOMAIN}/simplisafe-timeline-card.js"

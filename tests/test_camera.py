@@ -49,6 +49,7 @@ from .conftest import (
     LEGACY_UUID,
     MIST_UUID,
     FakeSimpliSafe,
+    async_setup_this_integration,
     camera_data,
 )
 
@@ -169,18 +170,42 @@ async def test_relay_streams_bytes(
     assert headers["Authorization"] == f"Bearer {FAKE_ACCESS_TOKEN}"
 
 
+@pytest.mark.parametrize(
+    "query", ["?auth=not-a-real-token", "", "?auth=", "?auth=%C3%A9", "?auth=%00"]
+)
 async def test_relay_rejects_bad_token(
     hass: HomeAssistant,
     http: None,
     setup_integration: MockConfigEntry,
     hass_client_no_auth: Any,
     aioclient_mock: AiohttpClientMocker,
+    query: str,
 ) -> None:
-    """A wrong token gets nothing and never reaches SimpliSafe."""
+    """A wrong, missing or non-ASCII token gets 404 and never reaches SimpliSafe."""
     client = await hass_client_no_auth()
-    response = await client.get(f"/api/{DOMAIN}/stream/not-a-real-token")
+    response = await client.get(f"/api/{DOMAIN}/stream{query}")
     assert response.status == HTTPStatus.NOT_FOUND
     assert aioclient_mock.call_count == 0
+
+
+async def test_relay_route_serves_a_good_token(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    hass_client_no_auth: Any,
+) -> None:
+    """The same route with the right token reaches the camera.
+
+    This shows the 404s above come from the token check, not a missing route.
+    """
+    client = await hass_client_no_auth()
+    with patch.object(
+        SimpliSafeLegacyCamera,
+        "async_relay_stream",
+        AsyncMock(return_value=web.Response(status=HTTPStatus.NO_CONTENT)),
+    ):
+        response = await client.get(await _stream_path(hass))
+    assert response.status == HTTPStatus.NO_CONTENT
 
 
 async def test_relay_rejects_remote_clients(
@@ -194,7 +219,19 @@ async def test_relay_rejects_remote_clients(
         await view.get(_request(path, "192.0.2.10"))
 
 
-@pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded", "X-Real-IP"])
+@pytest.mark.parametrize(
+    "header",
+    [
+        "X-Forwarded-For",
+        "X-Forwarded-Host",
+        "X-Forwarded-Proto",
+        "Forwarded",
+        "X-Real-IP",
+        "CF-Connecting-IP",
+        "True-Client-IP",
+        "Via",
+    ],
+)
 async def test_relay_rejects_proxied_requests(
     hass: HomeAssistant, http: None, setup_integration: MockConfigEntry, header: str
 ) -> None:
@@ -222,9 +259,9 @@ async def test_token_is_hidden_in_stream_logs(
 async def test_open_stream_can_be_joined_during_backoff(
     hass: HomeAssistant, http: None, setup_integration: MockConfigEntry
 ) -> None:
-    """A failed snapshot does not stop viewers joining a stream already open."""
+    """Viewers may join a stream that is already open during a backoff."""
     entity = _entity(hass)
-    entity._retry_after = time.monotonic() + 60
+    entity._stream_retry_after = time.monotonic() + 60
     subscriber = Subscriber()
     subscriber.end("test")
     shared = MagicMock(connected=True)
@@ -292,6 +329,85 @@ async def test_snapshot_is_cached(
     assert aioclient_mock.call_count == 1
 
 
+async def test_snapshot_is_always_full_width(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A small request does not leave a small picture in the cache."""
+    aioclient_mock.get(MJPEG_URL, content=b"--b\r\n\r\n" + JPEG + b"\r\n--b")
+    entity = _entity(hass)
+    assert await entity.async_camera_image(width=300, height=169) == JPEG
+    assert await entity.async_camera_image() == JPEG
+    assert aioclient_mock.call_count == 1
+    assert aioclient_mock.mock_calls[0][1].query["x"] == "1280"
+
+
+async def test_failed_snapshot_does_not_block_live_view(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    hass_client_no_auth: Any,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Snapshots and the stream back off separately, except after a 403."""
+    aioclient_mock.get(MJPEG_URL, status=HTTPStatus.BAD_GATEWAY)
+    aioclient_mock.get(FLV_URL, content=flv.STREAM)
+    entity = _entity(hass)
+    assert await entity.async_camera_image() is None
+    client = await hass_client_no_auth()
+    response = await client.get(await _stream_path(hass))
+    assert response.status == HTTPStatus.OK
+    # The snapshot backs off: no second request.
+    assert await entity.async_camera_image() is None
+    assert aioclient_mock.call_count == 2
+
+
+async def test_rate_limited_snapshot_blocks_new_streams(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    hass_client_no_auth: Any,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A 403 is an account-wide rate limit, so new streams wait too."""
+    aioclient_mock.get(MJPEG_URL, status=HTTPStatus.FORBIDDEN)
+    assert await _entity(hass).async_camera_image() is None
+    client = await hass_client_no_auth()
+    response = await client.get(await _stream_path(hass))
+    assert response.status == HTTPStatus.SERVICE_UNAVAILABLE
+    assert aioclient_mock.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "cameras",
+    [[camera_data(LEGACY_UUID, "Front Door", "simplisafe", status="offline")]],
+)
+async def test_no_snapshot_request_while_offline(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """An offline camera is not asked for pictures."""
+    assert await _entity(hass).async_camera_image() is None
+    assert aioclient_mock.call_count == 0
+
+
+async def test_https_stream_source(
+    hass: HomeAssistant, http: None, setup_integration: MockConfigEntry
+) -> None:
+    """With HTTPS on Home Assistant, the local URL is HTTPS and not verified."""
+    entity = _entity(hass)
+    assert hass.config.api is not None
+    with patch.object(hass.config.api, "use_ssl", True):
+        source = await entity.stream_source()
+    assert source is not None
+    assert source.startswith("https://127.0.0.1:")
+    assert entity.stream_options["verify_ssl"] is False
+
+
 @pytest.mark.parametrize(
     "cameras",
     [[camera_data(LEGACY_UUID, "Front Door", "simplisafe", shutter="closed")]],
@@ -308,23 +424,38 @@ async def test_no_snapshot_with_shutter_closed(
 
 
 @pytest.mark.parametrize(
-    ("state", "closed"),
+    ("settings", "state", "closed"),
     [
-        (SystemStates.OFF, True),
-        (SystemStates.HOME, False),
-        (SystemStates.HOME_COUNT, False),
-        (SystemStates.AWAY, True),
-        (SystemStates.ALARM, False),
+        # Off: closed only for alarms; home: open; away: closed.
+        (("closedAlarmOnly", "open", "closed"), SystemStates.OFF, True),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.HOME, False),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.HOME_COUNT, False),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.AWAY, True),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.AWAY_COUNT, True),
+        # Alarm and delay states could be home or away: closed if either is.
+        (("closedAlarmOnly", "open", "closed"), SystemStates.ALARM, True),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.ENTRY_DELAY, True),
+        (("closedAlarmOnly", "open", "closed"), SystemStates.EXIT_DELAY, True),
+        (("closed", "open", "open"), SystemStates.ENTRY_DELAY, False),
+        (("closed", "open", "open"), SystemStates.ALARM_COUNT, False),
+        # Error, test and unknown states could be anything.
+        (("closed", "open", "open"), SystemStates.ERROR, True),
+        (("open", "open", "closed"), SystemStates.UNKNOWN, True),
+        (("open", "open", "open"), SystemStates.TEST, False),
+        (("open", "open", "open"), SystemStates.UNKNOWN, False),
     ],
 )
 def test_shutter_rules(
-    simplisafe: FakeSimpliSafe, state: SystemStates, closed: bool
+    simplisafe: FakeSimpliSafe,
+    settings: tuple[str, str, str],
+    state: SystemStates,
+    closed: bool,
 ) -> None:
-    """Each arming state uses its own shutter setting."""
+    """Each state uses the shutter settings that could apply to it."""
     camera = simplisafe.system.cameras[LEGACY_UUID]
-    settings = simplisafe.system.camera_data[LEGACY_UUID]["cameraSettings"]
-    settings.update(
-        shutterOff="closedAlarmOnly", shutterHome="open", shutterAway="closed"
+    shutter = simplisafe.system.camera_data[LEGACY_UUID]["cameraSettings"]
+    shutter.update(
+        shutterOff=settings[0], shutterHome=settings[1], shutterAway=settings[2]
     )
     assert shutter_is_closed(camera, state) is closed
 
@@ -362,7 +493,30 @@ async def test_unload(
     await hass.async_block_till_done()
     data: DomainData = hass.data[DOMAIN]
     assert data.streams.get(token) is None
+    assert data.streams._cameras == {}
     assert SIMPLISAFE_DOMAIN in hass.config.components
+
+
+async def test_disabled_camera_token_is_removed_on_unload(
+    hass: HomeAssistant,
+    http: None,
+    simplisafe_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """A camera that is never added still has its token removed."""
+    entity_registry.async_get_or_create(
+        "camera",
+        DOMAIN,
+        f"{LEGACY_UUID}-legacy-camera",
+        suggested_object_id="front_door",
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    entry = await async_setup_this_integration(hass)
+    assert hass.states.get(ENTITY_ID) is None
+    data: DomainData = hass.data[DOMAIN]
+    assert len(data.streams._cameras) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert data.streams._cameras == {}
 
 
 class FakeWebRTCProvider(CameraWebRTCProvider):

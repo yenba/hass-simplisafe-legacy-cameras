@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
+from aiohttp import ClientSession
 import pytest
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
+from simplipy.api import API
 
 from custom_components.simplisafe_legacy_cameras.media import (
+    SNAPSHOT_TIMEOUT,
     JpegFrameFinder,
     MediaError,
+    async_open_media,
     flv_url,
     mjpeg_url,
 )
+
+MEDIA = "https://media.simplisafe.com/v1/abc/mjpg"
 
 JPEG = b"\xff\xd8" + b"image-bytes" + b"\xff\xd9"
 
@@ -62,3 +71,74 @@ def test_rate_limited_flag() -> None:
     """403 is treated as rate limiting."""
     assert MediaError("x", 403).rate_limited
     assert not MediaError("x", 500).rate_limited
+
+
+def _api() -> API:
+    api = MagicMock(spec=API)
+    api.access_token = "fake-access-token"
+    api.async_request = AsyncMock(return_value={})
+    return api
+
+
+def _session(aioclient_mock: AiohttpClientMocker) -> ClientSession:
+    return aioclient_mock.create_session(MagicMock())
+
+
+async def test_redirect_within_simplisafe_keeps_the_token(
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """A redirect to another SimpliSafe HTTPS link is followed with the token."""
+    other = "https://media2.simplisafe.com/v1/abc/mjpg"
+    aioclient_mock.get(MEDIA, status=302, headers={"Location": other})
+    aioclient_mock.get(other, content=JPEG)
+    response = await async_open_media(
+        _session(aioclient_mock), _api(), MEDIA, SNAPSHOT_TIMEOUT
+    )
+    assert response.status == 200
+    assert aioclient_mock.call_count == 2
+    assert (
+        aioclient_mock.mock_calls[1][3]["Authorization"] == "Bearer fake-access-token"
+    )
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://example.net/a.jpg",
+        "http://media.simplisafe.com/a.jpg",
+        "//evil.example/",
+    ],
+)
+async def test_redirect_away_is_refused(
+    aioclient_mock: AiohttpClientMocker, location: str
+) -> None:
+    """The token is never sent to a host a redirect names (SEC-02)."""
+    aioclient_mock.get(MEDIA, status=302, headers={"Location": location})
+    with pytest.raises(MediaError) as err:
+        await async_open_media(
+            _session(aioclient_mock), _api(), MEDIA, SNAPSHOT_TIMEOUT
+        )
+    assert err.value.status == 302
+    assert aioclient_mock.call_count == 1
+
+
+async def test_redirect_loop_ends(aioclient_mock: AiohttpClientMocker) -> None:
+    """A redirect loop stops instead of running forever."""
+    aioclient_mock.get(MEDIA, status=302, headers={"Location": MEDIA})
+    with pytest.raises(MediaError):
+        await async_open_media(
+            _session(aioclient_mock), _api(), MEDIA, SNAPSHOT_TIMEOUT
+        )
+    assert aioclient_mock.call_count == 11
+
+
+async def test_other_hosts_are_never_asked(aioclient_mock: AiohttpClientMocker) -> None:
+    """A link that is not SimpliSafe's is refused before any request."""
+    with pytest.raises(MediaError):
+        await async_open_media(
+            _session(aioclient_mock),
+            _api(),
+            "https://example.net/a.jpg",
+            SNAPSHOT_TIMEOUT,
+        )
+    assert aioclient_mock.call_count == 0

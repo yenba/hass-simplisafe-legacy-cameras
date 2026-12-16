@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from pytest_homeassistant.common import (
 )
 from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
+    AiohttpClientMockResponse,
 )
 from simplipy.device import DeviceTypes
 from simplipy.websocket import WebsocketEvent, websocket_event_from_payload
@@ -109,6 +111,14 @@ async def _send(hass: HomeAssistant, event: WebsocketEvent) -> None:
         ("https://evilsimplisafe.com/a.jpg", False),
         ("https://user@example.net/.simplisafe.com", False),
         ("not a url", False),
+        # A template span that hides another host (SEC-01).
+        ("https://evil.example{@media.simplisafe.com/v1/x/snapshot?a=}", False),
+        ("https://user@media.simplisafe.com/a.jpg", False),
+        ("https://media.simplisafe.com:8443/a.jpg", False),
+        ("https://media.simplisafe.com:443/a.jpg", True),
+        ("https://evil.example\\@media.simplisafe.com/a.jpg", False),
+        ("https://media%2esimplisafe.com/a.jpg", False),
+        ("https://[::1/a.jpg", False),
     ],
 )
 def test_only_simplisafe_hosts_get_the_token(url: str, allowed: bool) -> None:
@@ -279,6 +289,13 @@ def test_sized_picture_url() -> None:
         f"{base}?ts=5&width=640"
     )
     assert sized_picture_url(f"{base}?width=9", 640) is None
+    # Removing the template must not move the request to another host.
+    assert (
+        sized_picture_url(
+            "https://evil.example{@media.simplisafe.com/v1/x/snapshot?a=}", 1280
+        )
+        is None
+    )
 
 
 async def test_wider_picture_is_kept(
@@ -327,3 +344,63 @@ async def test_default_picture_kept_when_not_wider(
     entity = _entity(hass, MOTION_ID)
     assert await entity.async_image() == small
     assert entity._url == PICTURE_URL
+
+
+async def test_wide_picture_is_asked_for_first_once_known(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """After the wide picture worked once, each event needs one request."""
+    wide = sized_jpeg(1280, 720)
+    aioclient_mock.get(f"{PICTURE_URL}?width=1280", content=wide)
+    aioclient_mock.get(PICTURE_URL, content=sized_jpeg(320, 180))
+    await _send(hass, make_event())
+    assert aioclient_mock.call_count == 2
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{PICTURE_URL}?width=1280", content=wide)
+    await _send(hass, make_event(timestamp=EVENT_TIME + 60))
+    assert aioclient_mock.call_count == 1
+    assert _entity(hass, MOTION_ID)._url == f"{PICTURE_URL}?width=1280"
+
+
+async def test_wide_picture_not_asked_for_when_not_wider(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """When the width is ignored, later events skip the extra request."""
+    aioclient_mock.get(PICTURE_URL, content=sized_jpeg(320, 180))
+    await _send(hass, make_event())
+    assert aioclient_mock.call_count == 2
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(PICTURE_URL, content=sized_jpeg(320, 180))
+    await _send(hass, make_event(timestamp=EVENT_TIME + 60))
+    assert aioclient_mock.call_count == 1
+
+
+async def test_rate_limit_delays_the_next_try(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """After a 403, the next download waits for the backoff (BUG-07)."""
+    times: list[float] = []
+    responses = iter([403, 200])
+
+    async def _respond(method: str, url: Any, data: Any) -> Any:
+        times.append(time.monotonic())
+        return AiohttpClientMockResponse(
+            method, url, status=next(responses), response=JPEG
+        )
+
+    aioclient_mock.get(PICTURE_URL, side_effect=_respond)
+    with patch(
+        "custom_components.simplisafe_legacy_cameras.image.FAILURE_BACKOFF_SECONDS",
+        0.2,
+    ):
+        await _send(hass, make_event(picture=f"{PICTURE_URL}?width=320"))
+    assert len(times) == 2
+    assert times[1] - times[0] >= 0.2
+    assert hass.states.get(MOTION_ID).state != STATE_UNKNOWN
