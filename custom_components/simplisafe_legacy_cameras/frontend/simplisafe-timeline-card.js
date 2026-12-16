@@ -12,6 +12,8 @@
 
 const DOMAIN = "simplisafe_legacy_cameras";
 const PAGE_SIZE = 20;
+// The most pictures the integration returns in one request.
+const MAX_PAGE = 100;
 // Picture links are signed for an hour; refresh them well before that.
 const RELOAD_MS = 30 * 60 * 1000;
 const KINDS = {
@@ -32,6 +34,7 @@ const STYLE = `
   .item:last-child { border-bottom: none; }
   .thumb { width: 128px; aspect-ratio: 16 / 9; flex: none; border-radius: 8px;
     object-fit: cover; cursor: zoom-in; background: var(--secondary-background-color); }
+  .thumb:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .kind { display: flex; align-items: center; gap: 6px; color: var(--primary-text-color); }
   .kind ha-icon { --mdc-icon-size: 18px; color: var(--state-icon-color, var(--secondary-text-color)); }
@@ -41,8 +44,11 @@ const STYLE = `
   .viewer { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 8px; padding: 16px;
     background: rgba(0, 0, 0, 0.85); cursor: zoom-out; }
-  .viewer img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; border-radius: 8px; }
-  .viewer div { color: #fff; }
+  .viewer:focus { outline: none; }
+  .viewer img { max-width: 100%; max-height: calc(100% - 56px); object-fit: contain; border-radius: 8px; }
+  .viewer .caption { display: flex; gap: 16px; align-items: center; color: #fff; }
+  .viewer a, .viewer button { color: #fff; font: inherit; background: none; border: 1px solid #fff;
+    border-radius: 6px; padding: 4px 10px; cursor: pointer; text-decoration: none; }
 `;
 
 class SimpliSafeTimelineCard extends HTMLElement {
@@ -50,11 +56,22 @@ class SimpliSafeTimelineCard extends HTMLElement {
     if (!config || !config.entity) {
       throw new Error("Choose an entity from SimpliSafe Legacy Cameras");
     }
+    const entityChanged = this._config?.entity !== config.entity;
     this._config = config;
-    this._items = [];
-    this._loaded = false;
+    if (entityChanged) {
+      // Results of loads started for the old entity are ignored.
+      this._generation = (this._generation || 0) + 1;
+      this._items = [];
+      this._loaded = false;
+      this._more = false;
+      this._error = undefined;
+      this._pageError = undefined;
+      this._watch = undefined;
+      this._watchKey = undefined;
+      this._unsubscribe();
+    }
     this._render();
-    this._load(false);
+    if (entityChanged) this._load(false);
   }
 
   set hass(hass) {
@@ -74,10 +91,12 @@ class SimpliSafeTimelineCard extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => this._load(true), RELOAD_MS);
+    if (this._loaded) this._subscribe();
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._unsubscribe();
   }
 
   getCardSize() {
@@ -103,43 +122,100 @@ class SimpliSafeTimelineCard extends HTMLElement {
     });
   }
 
-  // Load the newest pictures. With `all`, reload as many as are shown, so
-  // their links stay fresh.
-  async _load(all) {
-    if (!this._hass || !this._config || this._busy) return;
-    this._busy = true;
+  // Get a message each time a picture is saved, including late pictures of
+  // older events that do not change any entity's state.
+  async _subscribe() {
+    if (this._unsub || this._subscribing || !this._hass?.connection || !this._config) return;
+    this._subscribing = true;
+    const generation = this._generation;
     try {
-      const limit = all ? Math.min(100, Math.max(PAGE_SIZE, this._items.length)) : PAGE_SIZE;
-      const result = await this._fetch({ limit });
-      this._error = undefined;
-      this._keepDays = result.keep_days;
-      this._watch = result.entities;
-      this._watchKey = result.entities.map((id) => this._hass.states[id]?.state).join("|");
-      const fresh = result.pictures;
-      const seen = new Set(fresh.map(itemKey));
-      const older = all ? [] : this._items.filter((item) => !seen.has(itemKey(item)) &&
-        (!fresh.length || item.time < fresh[fresh.length - 1].time));
-      this._items = [...fresh, ...older];
-      if (!this._loaded || all) this._more = fresh.length === limit;
-      this._loaded = true;
+      const unsub = await this._hass.connection.subscribeMessage(
+        () => this._load(false),
+        { type: `${DOMAIN}/subscribe_pictures`, entity_id: this._config.entity },
+      );
+      if (generation !== this._generation || !this.isConnected) {
+        unsub();
+      } else {
+        this._unsub = unsub;
+      }
+    } catch (_err) {
+      // Older versions of the integration have no subscription; the card
+      // still reloads when a picture entity changes.
+    } finally {
+      this._subscribing = false;
+    }
+  }
+
+  _unsubscribe() {
+    if (this._unsub) {
+      const unsub = this._unsub;
+      this._unsub = undefined;
+      Promise.resolve(unsub()).catch(() => {});
+    }
+  }
+
+  // Load the newest pictures. With `all`, reload as many as are shown (in
+  // pages), so their links stay fresh. A load asked for while another runs
+  // is done right after it.
+  async _load(all) {
+    if (!this._hass || !this._config) return;
+    if (this._busy) {
+      this._pending = this._pending || (all ? "all" : "new");
+      return;
+    }
+    this._busy = true;
+    const generation = this._generation;
+    try {
+      const wanted = all ? Math.max(PAGE_SIZE, this._items.length) : PAGE_SIZE;
+      const result = await this._fetch({ limit: Math.min(MAX_PAGE, wanted) });
+      let fresh = result.pictures;
+      let exhausted = fresh.length < Math.min(MAX_PAGE, wanted);
+      while (all && !exhausted && fresh.length < wanted) {
+        const limit = Math.min(MAX_PAGE, wanted - fresh.length);
+        const page = await this._fetch({ before: fresh[fresh.length - 1].time, limit });
+        fresh = [...fresh, ...page.pictures];
+        exhausted = page.pictures.length < limit;
+      }
+      if (generation === this._generation) {
+        this._error = undefined;
+        this._keepDays = result.keep_days;
+        this._watch = result.entities;
+        this._watchKey = result.entities.map((id) => this._hass.states[id]?.state).join("|");
+        const seen = new Set(fresh.map(itemKey));
+        const older = all ? [] : this._items.filter((item) => !seen.has(itemKey(item)) &&
+          (!fresh.length || item.time < fresh[fresh.length - 1].time));
+        this._items = [...fresh, ...older];
+        if (!this._loaded || all) this._more = !exhausted;
+        this._loaded = true;
+      }
     } catch (err) {
-      this._error = err.message || String(err);
+      if (generation === this._generation) this._error = err.message || String(err);
     } finally {
       this._busy = false;
     }
     this._render();
+    if (this.isConnected) this._subscribe();
+    if (this._pending) {
+      const pendingAll = this._pending === "all";
+      this._pending = undefined;
+      this._load(pendingAll);
+    }
   }
 
   async _loadOlder() {
-    if (this._busy || !this._more || !this._items.length) return;
+    if (this._busy || !this._more || !this._items.length || this._pageError) return;
     this._busy = true;
+    const generation = this._generation;
     try {
       const last = this._items[this._items.length - 1];
       const result = await this._fetch({ before: last.time, limit: PAGE_SIZE });
-      this._items = [...this._items, ...result.pictures];
-      this._more = result.pictures.length === PAGE_SIZE;
+      if (generation === this._generation) {
+        this._items = [...this._items, ...result.pictures];
+        this._more = result.pictures.length === PAGE_SIZE;
+      }
     } catch (err) {
-      this._error = err.message || String(err);
+      // Keep what is shown; offer to try again at the end of the list.
+      if (generation === this._generation) this._pageError = err.message || String(err);
     } finally {
       this._busy = false;
     }
@@ -162,15 +238,18 @@ class SimpliSafeTimelineCard extends HTMLElement {
   _render() {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = STYLE;
+      // Only this part is rebuilt; an open viewer stays open.
+      this._content = document.createElement("div");
+      this._content.style.display = "contents";
+      this.shadowRoot.append(style, this._content);
     }
-    const root = this.shadowRoot;
-    const scroll = root.querySelector(".list")?.scrollTop || 0;
-    root.replaceChildren();
+    const scroll = this._content.querySelector(".list")?.scrollTop || 0;
+    this._content.replaceChildren();
 
-    const style = document.createElement("style");
-    style.textContent = STYLE;
     const card = document.createElement("ha-card");
-    root.append(style, card);
+    this._content.append(card);
 
     if (this._config?.title !== "") {
       const header = el("div", "header", this._config?.title || "Event pictures");
@@ -179,7 +258,7 @@ class SimpliSafeTimelineCard extends HTMLElement {
     const list = el("div", "list");
     card.append(list);
 
-    if (this._error) {
+    if (this._error && !this._items.length) {
       list.append(el("div", "note", `Could not load pictures: ${this._error}`));
     } else if (!this._loaded) {
       list.append(el("div", "note", "Loading…"));
@@ -190,6 +269,7 @@ class SimpliSafeTimelineCard extends HTMLElement {
     } else if (!this._items.length) {
       list.append(el("div", "note", "No pictures yet."));
     } else {
+      if (this._error) list.append(el("div", "note", `Could not refresh: ${this._error}`));
       this._renderItems(list);
     }
 
@@ -219,7 +299,16 @@ class SimpliSafeTimelineCard extends HTMLElement {
       img.loading = "lazy";
       img.alt = `${kind.label} at ${fmt.time.format(when)}`;
       img.src = item.url;
-      img.addEventListener("click", () => this._open(item, kind, fmt.full.format(when)));
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      const open = () => this._open(item, kind, fmt.full.format(when), img);
+      img.addEventListener("click", open);
+      img.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          open();
+        }
+      });
       const text = el("div", "text");
       const kindLine = el("div", "kind");
       const icon = document.createElement("ha-icon");
@@ -229,17 +318,52 @@ class SimpliSafeTimelineCard extends HTMLElement {
       row.append(img, text);
       list.append(row);
     }
-    if (this._more) list.append(el("div", "more", "Scroll for older pictures"));
+    if (this._pageError) {
+      const row = el("div", "more", `Could not load older pictures: ${this._pageError}. `);
+      const retry = el("button", "", "Try again");
+      retry.addEventListener("click", () => {
+        this._pageError = undefined;
+        this._loadOlder();
+      });
+      row.append(retry);
+      list.append(row);
+    } else if (this._more) {
+      list.append(el("div", "more", "Scroll for older pictures"));
+    }
   }
 
-  _open(item, kind, when) {
+  _open(item, kind, when, opener) {
+    this.shadowRoot.querySelector(".viewer")?.remove();
     const viewer = el("div", "viewer");
+    viewer.setAttribute("role", "dialog");
+    viewer.setAttribute("aria-modal", "true");
+    viewer.setAttribute("aria-label", `${kind.label} · ${when}`);
+    viewer.tabIndex = -1;
     const img = document.createElement("img");
     img.src = item.url;
     img.alt = `${kind.label} at ${when}`;
-    viewer.append(img, el("div", "", `${kind.label} · ${when}`));
-    viewer.addEventListener("click", () => viewer.remove());
+    const caption = el("div", "caption");
+    const link = el("a", "", "Open full size");
+    link.href = item.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.addEventListener("click", (ev) => ev.stopPropagation());
+    const close = el("button", "", "Close");
+    caption.append(el("span", "", `${kind.label} · ${when}`), link, close);
+    viewer.append(img, caption);
+    const done = () => {
+      viewer.remove();
+      if (opener?.isConnected) opener.focus();
+    };
+    viewer.addEventListener("click", done);
+    viewer.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        done();
+      }
+    });
     this.shadowRoot.append(viewer);
+    viewer.focus();
   }
 }
 

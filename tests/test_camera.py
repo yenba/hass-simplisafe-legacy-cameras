@@ -13,6 +13,9 @@ from aiohttp.test_utils import make_mocked_request
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.components.diagnostics import (
+    get_diagnostics_for_config_entry,
+)
 from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
@@ -581,3 +584,23 @@ async def test_webrtc_provider_after_coming_online(
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     assert state.state != STATE_UNAVAILABLE
+
+
+async def test_diagnostics_leave_out_identifiers(
+    hass: HomeAssistant,
+    http: None,
+    setup_integration: MockConfigEntry,
+    hass_client: Any,
+) -> None:
+    """Diagnostics describe the cameras without IDs, serials, names or tokens."""
+    assert await async_setup_component(hass, "diagnostics", {})
+    result = await get_diagnostics_for_config_entry(
+        hass, hass_client, setup_integration
+    )
+    text = str(result)
+    for secret in (LEGACY_UUID, "Front Door", "front_door", await _token(hass)):
+        assert secret not in text
+    [camera] = result["cameras"]
+    assert camera["provider"] == "simplisafe"
+    assert camera["entity"]["available"] is True
+    assert camera["entity"]["stream_open"] is False

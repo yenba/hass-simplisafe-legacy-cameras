@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from urllib.parse import urlencode
 
 from aiohttp import ClientResponse, web
@@ -312,6 +313,26 @@ class SimpliSafeLegacyCamera(Camera):
                 reason,
             )
         return response
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Return this camera's state for diagnostics, without identifiers."""
+        now = time.monotonic()
+        return {
+            "available": self.available,
+            "has_stream_token": self._token is not None,
+            "webrtc_provider": getattr(self.webrtc_provider, "domain", None),
+            "stream_open": self._shared.connected,
+            "viewers_so_far": self._viewer_count,
+            "snapshot_age_seconds": (
+                round(now - self._snapshot_at, 1) if self._snapshot else None
+            ),
+            "snapshot_backoff_seconds": max(
+                0.0, round(self._snapshot_retry_after - now, 1)
+            ),
+            "stream_backoff_seconds": max(
+                0.0, round(self._stream_retry_after - now, 1)
+            ),
+        }
 
     def _note_failure(self, err: MediaError, *, stream: bool) -> None:
         """Back off after a failure so nothing hammers SimpliSafe.
