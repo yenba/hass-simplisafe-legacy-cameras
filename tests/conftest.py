@@ -8,7 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 from simplipy.api import API
 from simplipy.device import DeviceTypes
 from simplipy.device.camera import Camera as SimplipyCamera
