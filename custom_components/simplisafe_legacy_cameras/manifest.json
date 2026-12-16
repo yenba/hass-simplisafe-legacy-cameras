@@ -16,7 +16,6 @@
   "config_flow": true,
   "dependencies": [
     "camera",
-    "diagnostics",
     "http",
     "image",
     "media_source",
@@ -31,5 +30,5 @@
   ],
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.2.2"
+  "version": "0.3.0"
 }

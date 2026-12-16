@@ -1,6 +1,6 @@
 [project]
 name = "hass-simplisafe-legacy-cameras"
-version = "0.1.0"
+version = "0.3.0"  # Keep in step with manifest.json.
 description = "Home Assistant custom integration: live view and snapshots for SimpliSafe cameras on the legacy media server"
 readme = "README.md"
 license = "MIT"
@@ -16,6 +16,7 @@ dev = [
     "simplisafe-python==2026.9.0",
     "ruff",
     "pyturbojpeg>=2.6.1",
+    "pytest-cov>=7.1.0",
 ]
 
 [tool.uv]

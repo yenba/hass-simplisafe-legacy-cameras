@@ -1,0 +1,47 @@
+# Changelog
+
+## 0.3.0 - not released yet
+
+Security:
+
+- The SimpliSafe token is sent only to HTTPS SimpliSafe hosts. Links that
+  hide another host, and redirects to other hosts, are refused.
+- The timeline card's picture list checks that the user may read the camera.
+- The privacy shutter rule now applies during alarms, entry and exit delays,
+  and error, test or unknown states.
+- More proxy headers are refused by the local stream URL.
+- Dashboards load the timeline card only while the integration is set up.
+
+Fixes:
+
+- A failed snapshot no longer blocks live view for 60 seconds.
+- Snapshots are always full width, so a small dashboard picture is never
+  reused as the large one.
+- Event pictures wait 60 seconds after SimpliSafe rate limits them.
+- The timeline card shows new pictures at once, keeps an open picture open
+  when the list reloads, and keeps the list after a paging error.
+- Days to keep pictures is limited to 3650; larger values crashed the archive.
+- A folder with an impossible date no longer stops pruning.
+- Pruning deletes only the integration's own files and skips linked folders.
+- Saved pictures get the usual file permissions instead of 0600.
+- A bad stream token gets 404 instead of 500.
+- The stream token is set up without overriding an internal Home Assistant
+  method.
+
+New:
+
+- Diagnostics, without camera IDs, serial numbers, names or tokens.
+- A repair shows when the built-in SimpliSafe integration's data changes.
+- Log lines when a camera goes offline and comes back.
+- Event pictures need one request instead of two once the wide picture is
+  known to work.
+- The timeline card's picture viewer works with the keyboard and links to the
+  full-size picture.
+
+## 0.2.2 - 2026-12-15
+
+- Icon and categories for the Home Assistant Marketplace.
+
+## 0.2.1 and earlier
+
+See the commit history.

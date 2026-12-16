@@ -43,7 +43,11 @@ from homeassistant.components.stream import redact_credentials
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.setup import async_setup_component
 
 from . import flv
@@ -604,3 +608,27 @@ async def test_diagnostics_leave_out_identifiers(
     assert camera["provider"] == "simplisafe"
     assert camera["entity"]["available"] is True
     assert camera["entity"]["stream_open"] is False
+
+
+async def test_repair_issue_when_simplisafe_data_changes(
+    hass: HomeAssistant,
+    http: None,
+    simplisafe_entry: MockConfigEntry,
+    simplisafe: FakeSimpliSafe,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """A change in the built-in integration's data shows a repair (IMP-04)."""
+    simplisafe._api = None
+    entry = await async_setup_this_integration(hass)
+    assert hass.states.get(ENTITY_ID) is None
+    issue = issue_registry.async_get_issue(DOMAIN, "simplisafe_data_changed")
+    assert issue is not None
+    assert issue.translation_placeholders == {
+        "issues_url": "https://github.com/yenba/hass-simplisafe-legacy-cameras/issues"
+    }
+
+    simplisafe._api = FakeSimpliSafe([])._api
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert issue_registry.async_get_issue(DOMAIN, "simplisafe_data_changed") is None
+    assert hass.states.get(ENTITY_ID) is not None

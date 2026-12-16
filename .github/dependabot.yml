@@ -1,4 +1,4 @@
-# Keeps the pinned action commits in the workflows up to date.
+# Keeps the pinned action commits and the test dependencies up to date.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,4 +7,15 @@ updates:
       interval: weekly
     groups:
       actions:
+        patterns: ["*"]
+
+  # uv.lock and the dev dependencies (tests only; nothing here ships to
+  # users). Move pytest-homeassistant and simplisafe-python together with the
+  # Home Assistant release the tests should cover.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-dependencies:
         patterns: ["*"]
