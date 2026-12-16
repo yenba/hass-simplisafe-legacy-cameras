@@ -9,7 +9,10 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "pytest-homeassistant-custom-component==0.13.375",
+    # Home Assistant's own test package; its version is the Home Assistant
+    # release the tests run against. Keep it at or above hacs.json's minimum.
+    "pytest-homeassistant==2026.12.2",
+    # The version that Home Assistant release's SimpliSafe integration requires.
     "simplisafe-python==2026.9.0",
     "ruff",
     "pyturbojpeg>=2.6.1",
@@ -20,6 +23,10 @@ package = false
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant install its httpx alias before respx is imported.
+addopts = "-p no:respx"
+pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.ruff]
