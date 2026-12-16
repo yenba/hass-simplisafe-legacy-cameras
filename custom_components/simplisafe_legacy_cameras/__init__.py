@@ -7,7 +7,7 @@ Home Assistant's built-in SimpliSafe integration.
 
 from __future__ import annotations
 
-import json
+import hashlib
 from pathlib import Path
 from typing import Any
 import weakref
@@ -133,12 +133,11 @@ async def _async_register_card(hass: HomeAssistant) -> str | None:
     """Serve the timeline card; return the link dashboards load it from."""
     if "frontend" not in hass.config.components:
         return None
-    manifest = await hass.async_add_executor_job(
-        (Path(__file__).parent / "manifest.json").read_text
-    )
-    version = json.loads(manifest)["version"]
+    card = await hass.async_add_executor_job(_CARD_FILE.read_bytes)
     await hass.http.async_register_static_paths(
         [StaticPathConfig(CARD_URL, str(_CARD_FILE), cache_headers=False)]
     )
-    # The version in the link makes browsers fetch the card again after updates.
-    return f"{CARD_URL}?v={version}"
+    # A hash of the card in the link makes browsers, and the frontend's
+    # service worker, load the card again whenever it changes, even when the
+    # version number stays the same.
+    return f"{CARD_URL}?v={hashlib.sha256(card).hexdigest()[:12]}"

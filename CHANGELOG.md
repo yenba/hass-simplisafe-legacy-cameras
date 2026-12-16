@@ -18,6 +18,9 @@ Fixes:
 - Snapshots are always full width, so a small dashboard picture is never
   reused as the large one.
 - Event pictures wait 60 seconds after SimpliSafe rate limits them.
+- Browsers load the timeline card again whenever it changes. Its link now
+  carries a hash of the card instead of the version number, which a cached
+  copy could outlive.
 - The timeline card shows new pictures at once, keeps an open picture open
   when the list reloads, and keeps the list after a paging error.
 - Days to keep pictures is limited to 3650; larger values crashed the archive.
