@@ -37,6 +37,17 @@ New:
   known to work.
 - The timeline card's picture viewer works with the keyboard and links to the
   full-size picture.
+- The timeline card can be set up in the dashboard editor. Its entity list
+  shows only this integration's entities.
+- The timeline card shows "Today", "Yesterday" and the event types in the
+  user's language. Its own text is in one table, ready for translations.
+- Removal steps in the README, and a description of the days field.
+
+Internal:
+
+- Saved pictures belong to the config entry (`entry.runtime_data`). Only the
+  stream tokens and the card's link stay in `hass.data`.
+- `quality_scale.yaml` lists which Home Assistant quality rules are met.
 
 ## 0.2.2 - 2026-12-15
 

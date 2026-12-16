@@ -4,21 +4,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from .camera import SimpliSafeLegacyCamera
 from .const import CAMERA_UNIQUE_ID_SUFFIX, DOMAIN
+from .data import LegacyCamerasConfigEntry
 from .simplisafe import async_find_legacy_cameras, async_find_target, web_rtc_provider
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
+    hass: HomeAssistant, entry: LegacyCamerasConfigEntry
 ) -> dict[str, Any]:
     """Return what helps with a bug report, without identifiers or names."""
-    data = hass.data.get(DOMAIN)
-    archive = getattr(data, "archive", None)
+    runtime = getattr(entry, "runtime_data", None)
+    archive = runtime.archive if runtime is not None else None
     entity_registry = er.async_get(hass)
     camera_component = hass.data.get("camera")
 

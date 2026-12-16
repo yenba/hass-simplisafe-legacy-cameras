@@ -28,6 +28,9 @@
         "description": "Save the picture from each motion and doorbell event in Home Assistant's media folder, so you can scroll back through them in the timeline card or under Media. Pictures older than this many days are deleted. 0 saves nothing; the most is 3650 (ten years).",
         "data": {
           "keep_days": "Days to keep pictures"
+        },
+        "data_description": {
+          "keep_days": "Pictures older than this are deleted each night. 0 turns saving off and keeps nothing new."
         }
       }
     }

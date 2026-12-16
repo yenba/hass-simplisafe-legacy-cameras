@@ -130,6 +130,20 @@ Assistant Cloud is not affected.
 3. Open the camera entity on the SimpliSafe device of your camera to watch
    live.
 
+## Remove
+
+1. Go to Settings → Devices & services → SimpliSafe Legacy Cameras. Select
+   the three dots, then Delete. The camera entities and the event picture
+   entities go away. The built-in SimpliSafe integration and its devices stay.
+2. Remove a timeline card from your dashboards. Without the integration, the
+   card shows an error.
+3. Uninstall the files. In the Marketplace, open SimpliSafe Legacy Cameras and
+   select Remove. If you copied the files by hand, delete
+   `config/custom_components/simplisafe_legacy_cameras`. Then restart Home
+   Assistant.
+4. Saved event pictures stay in the `simplisafe_legacy_cameras` folder of your
+   media folder. Delete that folder if you do not want them.
+
 ## Event pictures and timeline
 
 The integration does not keep old event pictures until you turn this on:
@@ -152,8 +166,16 @@ integration supplies the card, so you do not have to install it separately:
 ```yaml
 type: custom:simplisafe-timeline-card
 entity: camera.front_door_camera   # any entity of this integration
-title: Front door activity          # optional
+title: Front door activity          # optional; "" shows no title
 ```
+
+You can also add it in the dashboard editor: search for "SimpliSafe event
+timeline". The card's settings show in the editor, and the entity list shows
+only the entities of this integration.
+
+The card uses the language of your Home Assistant profile for dates. Its own
+text is in English. In another language, the names of the event types come
+from Home Assistant.
 
 The card shows the newest pictures first, grouped by day. Scroll down for older
 pictures. Select a picture to see it at full size. Press Escape or select
