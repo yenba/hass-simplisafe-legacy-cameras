@@ -43,14 +43,29 @@ Snapshots come from the MJPEG feed of the camera. Dashboards ask for a new
 picture every few seconds. The integration keeps each picture for 60 seconds,
 so the camera does not wake up for each request.
 
+Snapshots are always taken at full width. Home Assistant makes them smaller
+when a dashboard asks for a smaller picture.
+
 A request for a picture opens the privacy shutter. For this reason, the
 integration takes no snapshot in an arming mode in which your shutter
-configuration is closed. Live view does not look at the shutter. Live view
-starts only when you open the camera or when "Preload stream" is on.
+configuration is closed. Some system states do not say which mode applies:
 
-If a request fails, the integration waits 60 seconds before it asks
-SimpliSafe again. SimpliSafe sends HTTP 403 when it limits the number of
-requests. The integration also waits 60 seconds after a 403.
+- During an alarm, an entry delay or an exit delay, the system can be armed
+  home or away. The integration takes a snapshot only if the shutter is open
+  in both home and away.
+- In an error, test or unknown state, the integration takes a snapshot only
+  if the shutter is open in off, home and away.
+
+Live view does not look at the shutter. Live view starts only when you open
+the camera or when "Preload stream" is on. With "Preload stream" on, the
+connection to SimpliSafe stays open all the time, so the privacy shutter can
+stay open too.
+
+If a snapshot fails, the integration waits 60 seconds before it asks for
+another snapshot. If live view fails, it waits 60 seconds before it starts
+live view again. A failed snapshot does not stop live view. SimpliSafe sends
+HTTP 403 when it limits the number of requests. After a 403, snapshots, live
+view and event pictures all wait 60 seconds.
 
 The built-in integration already supplies motion and doorbell events. This
 integration adds the picture that SimpliSafe saves with each event:
@@ -60,7 +75,8 @@ integration adds the picture that SimpliSafe saves with each event:
   the image changes about that long after the event.
 - SimpliSafe sends these pictures at 320×180 unless asked for a size. The
   integration asks for 1280 wide (1280×720 on a Video Doorbell Pro) and keeps
-  the smaller picture only if that fails.
+  the smaller picture only if that fails. After the first picture, it
+  remembers whether the wide picture works, so each event needs one request.
 - If you turn it on, the integration keeps every picture in the media folder of
   Home Assistant for the number of days that you choose. See
   [Event pictures and timeline](#event-pictures-and-timeline).
@@ -79,6 +95,14 @@ Assistant OS. The integration does not work in these setups:
 - go2rtc on a different machine or in a separate container (`go2rtc: url:`).
 - `http: server_host` set to an address that is not `127.0.0.1`.
 - `http: ssl_peer_certificate` (client certificates).
+
+Not tested yet: Home Assistant that serves HTTPS itself (`http:
+ssl_certificate`). The local stream URL is then `https://127.0.0.1`, and the
+certificate is not for that address. Home Assistant's own stream worker skips
+the certificate check, but go2rtc may refuse the connection. Then live view
+uses HLS instead of WebRTC, or does not start. If you use HTTPS this way,
+please report what happens in an issue. HTTPS through a reverse proxy or Home
+Assistant Cloud is not affected.
 
 ## Install
 
@@ -112,13 +136,15 @@ The integration does not keep old event pictures until you turn this on:
 
 1. Go to Settings → Devices & services → SimpliSafe Legacy Cameras.
 2. Select Configure. Enter the number of days to keep pictures. 0 keeps none.
+   The most is 3650 days (10 years).
 
 The pictures go into `media/simplisafe_legacy_cameras/<camera>/<date>/` in the
 media folder of Home Assistant. You can see them in Media → My media. Each
 night after midnight, the integration deletes the days that are older than the
-number of days that you chose. It deletes only its own picture files. If you
-set the number to 0 later, the pictures that are already saved stay until you
-delete them.
+number of days that you chose. It deletes only its own picture files. Other
+files that you put in these folders stay, and folders that are links to other
+places are not changed. If you set the number to 0 later, the pictures that
+are already saved stay until you delete them.
 
 To scroll back through the pictures on a dashboard, add the timeline card. The
 integration supplies the card, so you do not have to install it separately:
@@ -130,7 +156,11 @@ title: Front door activity          # optional
 ```
 
 The card shows the newest pictures first, grouped by day. Scroll down for older
-pictures. Select a picture to see it at full size.
+pictures. Select a picture to see it at full size. Press Escape or select
+Close to go back. A new picture shows in the card as soon as it is saved.
+
+The card asks for the pictures with your Home Assistant login. A user who is
+not allowed to see the camera entity gets no pictures.
 
 ## Troubleshooting
 
@@ -147,6 +177,14 @@ To read the logs, use this button:
 
 [![Open your Home Assistant instance and show your logs.](https://my.home-assistant.io/badges/logs.svg)](https://my.home-assistant.io/redirect/logs/)
 
+For a bug report, download the diagnostics of this integration: on the page of
+the integration, open the menu (⋮) and select "Download diagnostics". They do
+not include camera IDs, serial numbers, names, or tokens.
+
+If a Home Assistant update changes the built-in SimpliSafe integration in a
+way this integration cannot read, the cameras are skipped and a repair shows
+in Settings → System → Repairs.
+
 This integration never logs your SimpliSafe token or the local stream URL.
 The stream logs of Home Assistant hide the token of the local URL. Other logs,
 such as the go2rtc logs, can show it. The token only works on the Home
@@ -160,12 +198,21 @@ details, such as camera names.
 To run the checks and the tests, use these commands:
 
 ```bash
-uv sync
+uv sync --locked
 uv run ruff check .
+uv run ruff format --check .
 uv run pytest
+uv run --with mypy mypy custom_components
 ```
 
+The tests use `pytest-homeassistant`, the test package of Home Assistant. Its
+version in `pyproject.toml` is the Home Assistant version that the tests use.
+Keep it at or above the minimum in `hacs.json`.
+
 All test data is made up. None of it comes from a real SimpliSafe account.
+
+To report a security problem, see [SECURITY.md](SECURITY.md). Changes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Credits and license
 
