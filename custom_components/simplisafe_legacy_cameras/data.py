@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -10,6 +11,9 @@ from homeassistant.core import HomeAssistant, callback
 from .archive import PictureArchive
 from .const import DOMAIN
 from .view import StreamRegistry
+
+if TYPE_CHECKING:
+    from .simplisafe import SimpliSafeHub
 
 
 @dataclass
@@ -30,6 +34,8 @@ class DomainData:
 class RuntimeData:
     """What belongs to the loaded config entry, in entry.runtime_data."""
 
+    # The SimpliSafe login, systems and events.
+    hub: SimpliSafeHub
     # Saved event pictures; None while saving is off.
     archive: PictureArchive | None = None
 

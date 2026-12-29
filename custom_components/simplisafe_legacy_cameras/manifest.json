@@ -18,17 +18,19 @@
     "camera",
     "http",
     "image",
-    "media_source",
-    "simplisafe"
+    "media_source"
   ],
   "documentation": "https://github.com/yenba/hass-simplisafe-legacy-cameras",
-  "integration_type": "service",
-  "iot_class": "cloud_polling",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/yenba/hass-simplisafe-legacy-cameras/issues",
   "loggers": [
-    "custom_components.simplisafe_legacy_cameras"
+    "custom_components.simplisafe_legacy_cameras",
+    "simplipy"
   ],
-  "requirements": [],
+  "requirements": [
+    "simplisafe-python>=2026.9.0"
+  ],
   "single_config_entry": true,
   "version": "0.3.0"
 }

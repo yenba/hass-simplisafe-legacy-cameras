@@ -19,7 +19,7 @@ from custom_components.simplisafe_legacy_cameras.archive import PictureArchive
 from custom_components.simplisafe_legacy_cameras.const import (
     CONF_KEEP_DAYS,
     DOMAIN,
-    SIMPLISAFE_EVENT_TOPIC,
+    EVENT_TOPIC,
 )
 from custom_components.simplisafe_legacy_cameras.data import (
     RuntimeData,
@@ -145,7 +145,7 @@ async def test_quick_events_each_keep_a_picture(
     """A second event before the first picture is ready does not lose the first."""
     await async_setup_this_integration(hass, {CONF_KEEP_DAYS: 30})
     aioclient_mock.get(PICTURE_URL, content=JPEG)
-    async_dispatcher_send(hass, SIMPLISAFE_EVENT_TOPIC.format(SYSTEM_ID), make_event())
+    async_dispatcher_send(hass, EVENT_TOPIC.format(SYSTEM_ID), make_event())
     await _send(hass, make_event(timestamp=EVENT_TIME + 10))
 
     day = media_dir / DOMAIN / LEGACY_UUID / "2027-01-15"
