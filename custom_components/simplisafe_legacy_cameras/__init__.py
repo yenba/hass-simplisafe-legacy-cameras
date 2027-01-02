@@ -1,8 +1,8 @@
 """SimpliSafe Legacy Cameras.
 
 Adds live view and snapshots to SimpliSafe cameras that stream from
-SimpliSafe's legacy media server. It reuses the login, systems and devices of
-Home Assistant's built-in SimpliSafe integration.
+SimpliSafe's legacy media server. It signs in to SimpliSafe with its own
+login and makes its own camera devices.
 """
 
 from __future__ import annotations
@@ -10,31 +10,24 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import Any
-import weakref
+
+from simplipy.api import API
+from simplipy.errors import InvalidCredentialsError, SimplipyError
 
 from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import (
-    SIGNAL_CONFIG_ENTRY_CHANGED,
-    ConfigEntry,
-    ConfigEntryChange,
-    ConfigEntryState,
-)
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.const import CONF_TOKEN, Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 
 from . import websocket_api
 from .archive import PictureArchive
-from .const import (
-    CARD_URL,
-    CONF_KEEP_DAYS,
-    DEFAULT_KEEP_DAYS,
-    DOMAIN,
-    SIMPLISAFE_DOMAIN,
-)
+from .const import CARD_URL, CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS, DOMAIN
 from .data import DomainData, LegacyCamerasConfigEntry, RuntimeData
+from .simplisafe import SimpliSafeHub
 from .view import LegacyCameraStreamView
 
 __all__ = ["DomainData", "LegacyCamerasConfigEntry", "RuntimeData"]
@@ -44,31 +37,36 @@ _CARD_FILE = Path(__file__).parent / "frontend" / "simplisafe-timeline-card.js"
 PLATFORMS = [Platform.CAMERA, Platform.IMAGE]
 
 
-@callback
-def _simplisafe_fingerprint(hass: HomeAssistant) -> frozenset[tuple[str, Any]]:
-    """Identify the currently loaded SimpliSafe entries and their data.
-
-    Weak references compare by identity once their object is gone, so a new
-    data object never matches an old one, unlike id(), which can be reused.
-    """
-    return frozenset(
-        (entry.entry_id, _ref(getattr(entry, "runtime_data", None)))
-        for entry in hass.config_entries.async_entries(SIMPLISAFE_DOMAIN)
-        if entry.state is ConfigEntryState.LOADED
-    )
-
-
-def _ref(value: Any) -> Any:
-    try:
-        return weakref.ref(value)
-    except TypeError:
-        return id(value)
-
-
 async def async_setup_entry(
     hass: HomeAssistant, entry: LegacyCamerasConfigEntry
 ) -> bool:
     """Set up the integration."""
+    # Entries made by 0.2.x and earlier have no login of their own; asking
+    # for one starts the reauthentication flow.
+    if not entry.data.get(CONF_TOKEN):
+        raise ConfigEntryAuthFailed("Sign in to SimpliSafe")
+
+    try:
+        api = await API.async_from_refresh_token(
+            entry.data[CONF_TOKEN], session=async_get_clientsession(hass)
+        )
+    except InvalidCredentialsError as err:
+        raise ConfigEntryAuthFailed("SimpliSafe refused the login") from err
+    except SimplipyError as err:
+        raise ConfigEntryNotReady(f"Could not reach SimpliSafe: {err}") from err
+
+    hub = SimpliSafeHub(hass, entry, api)
+    try:
+        await hub.async_init()
+    except InvalidCredentialsError as err:
+        await hub.async_shutdown()
+        raise ConfigEntryAuthFailed("SimpliSafe refused the login") from err
+    except SimplipyError as err:
+        await hub.async_shutdown()
+        raise ConfigEntryNotReady(
+            f"Could not load the SimpliSafe systems: {err}"
+        ) from err
+
     data: DomainData = hass.data.setdefault(DOMAIN, DomainData())
     if not data.view_registered:
         # Routes cannot be removed, so they are registered once per run.
@@ -83,9 +81,10 @@ async def async_setup_entry(
         entry.async_on_unload(lambda: remove_extra_js_url(hass, card_url))
 
     entry.runtime_data = RuntimeData(
+        hub=hub,
         archive=PictureArchive.from_config(
             hass, int(entry.options.get(CONF_KEEP_DAYS, DEFAULT_KEEP_DAYS))
-        )
+        ),
     )
     if (archive := entry.runtime_data.archive) is not None:
         entry.async_create_background_task(
@@ -103,22 +102,6 @@ async def async_setup_entry(
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # When the built-in integration loads, unloads or reloads, its data
-    # objects are replaced, so rebuild the cameras from the new ones.
-    fingerprint = _simplisafe_fingerprint(hass)
-
-    @callback
-    def _async_entry_changed(change: ConfigEntryChange, changed: ConfigEntry) -> None:
-        if changed.domain != SIMPLISAFE_DOMAIN:
-            return
-        if _simplisafe_fingerprint(hass) != fingerprint:
-            hass.config_entries.async_schedule_reload(entry.entry_id)
-
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass, SIGNAL_CONFIG_ENTRY_CHANGED, _async_entry_changed
-        )
-    )
     return True
 
 
@@ -126,7 +109,21 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: LegacyCamerasConfigEntry
 ) -> bool:
     """Unload the integration."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.hub.async_shutdown()
+    return unloaded
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: LegacyCamerasConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a camera's device once the camera is gone from the account."""
+    current = {ref.camera_id for ref in entry.runtime_data.hub.legacy_cameras()}
+    return not any(
+        domain == DOMAIN and camera_id in current
+        for domain, camera_id in device.identifiers
+    )
 
 
 async def _async_register_card(hass: HomeAssistant) -> str | None:

@@ -2,13 +2,30 @@
   "config": {
     "step": {
       "user": {
-        "title": "SimpliSafe Legacy Cameras",
-        "description": "Adds live view and snapshots to SimpliSafe cameras that use SimpliSafe's older media server. It uses the login from the built-in SimpliSafe integration, so there is nothing to enter."
+        "title": "Sign in to SimpliSafe",
+        "description": "SimpliSafe Legacy Cameras signs in to SimpliSafe on its own, separately from the built-in SimpliSafe integration.\n\n1. Open [this SimpliSafe sign-in page]({url}) and sign in.\n2. After you sign in, the page tries to open the SimpliSafe app and shows an error. Copy the code from the address it tried to open (after `code=`).\n3. Paste the code below. Use it right away: each code works only once.\n\n[The SimpliSafe integration's documentation]({docs_url}) shows where to find the code in each browser.",
+        "data": {
+          "auth_code": "Authorization code"
+        },
+        "data_description": {
+          "auth_code": "The 45-character code from the address after you sign in."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to SimpliSafe again",
+        "description": "SimpliSafe Legacy Cameras needs its own SimpliSafe login. Versions up to 0.2.x borrowed the built-in SimpliSafe integration's login; this version does not. It also asks again if SimpliSafe refuses the saved login. Your cameras and their entities stay as they are."
       }
     },
+    "error": {
+      "invalid_auth": "SimpliSafe did not accept the code. Each code works only once; open the sign-in link again for a new one.",
+      "invalid_auth_code_length": "The code should be 45 characters long. Copy only the part after `code=`.",
+      "cannot_connect": "Could not reach SimpliSafe. Try again in a moment."
+    },
     "abort": {
-      "simplisafe_not_configured": "Set up the built-in SimpliSafe integration first.",
-      "single_instance_allowed": "SimpliSafe Legacy Cameras is already set up."
+      "already_configured": "This SimpliSafe account is already set up.",
+      "single_instance_allowed": "SimpliSafe Legacy Cameras is already set up.",
+      "reauth_successful": "Signed in to SimpliSafe again.",
+      "wrong_account": "That is a different SimpliSafe account. Sign in with the account this entry was set up with."
     }
   },
   "entity": {
@@ -33,12 +50,6 @@
           "keep_days": "Pictures older than this are deleted each night. 0 turns saving off and keeps nothing new."
         }
       }
-    }
-  },
-  "issues": {
-    "simplisafe_data_changed": {
-      "title": "SimpliSafe Legacy Cameras cannot read the SimpliSafe integration",
-      "description": "The built-in SimpliSafe integration's data is not in the form SimpliSafe Legacy Cameras expects, so its cameras were skipped. This usually happens after a Home Assistant update. Look for an update of SimpliSafe Legacy Cameras, or report it at {issues_url}."
     }
   }
 }

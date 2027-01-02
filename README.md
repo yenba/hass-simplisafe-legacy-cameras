@@ -23,9 +23,13 @@ SimpliSafe integration. Look for `webRTCProvider` under each camera.
 
 ## How it works
 
-The integration uses the built-in SimpliSafe integration for the login, the
-systems, and the camera devices. It has no login of its own. It adds a camera
-entity to each device that the built-in integration made.
+The integration signs in to SimpliSafe on its own, with
+[simplisafe-python](https://github.com/bachya/simplisafe-python), the library
+that the built-in SimpliSafe integration also uses. It keeps its own refresh
+token, makes a device for each camera, refreshes the systems every 30 seconds
+for camera status and alarm state, and listens to SimpliSafe's websocket for
+motion and doorbell events. It does not read anything from the built-in
+SimpliSafe integration, which you can keep, remove or never set up.
 
 Live view:
 
@@ -67,8 +71,8 @@ live view again. A failed snapshot does not stop live view. SimpliSafe sends
 HTTP 403 when it limits the number of requests. After a 403, snapshots, live
 view and event pictures all wait 60 seconds.
 
-The built-in integration already supplies motion and doorbell events. This
-integration adds the picture that SimpliSafe saves with each event:
+For each motion and doorbell event, the integration gets the picture that
+SimpliSafe saves:
 
 - A "Last motion" image entity on each camera, and a "Last ring" image entity
   on each doorbell. SimpliSafe needs 20 to 60 seconds to save a picture, so
@@ -86,7 +90,7 @@ integration adds the picture that SimpliSafe saves with each event:
 You need:
 
 - Home Assistant 2026.12 or newer.
-- The built-in SimpliSafe integration, set up for a V3 system.
+- A SimpliSafe account with a V3 system.
 - go2rtc, which is part of the default configuration of Home Assistant.
 
 go2rtc and Home Assistant must run on the same machine, as they do on Home
@@ -119,22 +123,38 @@ Assistant Cloud is not affected.
      `config/custom_components` folder of Home Assistant. Then restart Home
      Assistant.
 
-2. Add the integration. You do not have to enter anything. The integration
-   uses the login of the built-in SimpliSafe integration.
+2. Add the integration and sign in to SimpliSafe. The form gives you a
+   SimpliSafe sign-in link. After you sign in, the page tries to open the
+   SimpliSafe app and shows an error. Copy the code after `code=` from the
+   address it tried to open, and paste it into the form. Each code works only
+   once. The
+   [SimpliSafe integration's documentation](https://www.home-assistant.io/integrations/simplisafe#getting-an-authorization-code)
+   shows where to find the code in each browser. This login is separate from
+   the built-in SimpliSafe integration's.
 
    [![Open your Home Assistant instance and start setting up SimpliSafe Legacy Cameras.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=simplisafe_legacy_cameras)
 
    <sub>You can also go to Settings → Devices & services → Add integration, and
    select SimpliSafe Legacy Cameras.</sub>
 
-3. Open the camera entity on the SimpliSafe device of your camera to watch
-   live.
+3. Open the camera entity on your camera's device to watch live.
+
+### Upgrading from 0.2.x
+
+Versions up to 0.2.x borrowed the built-in SimpliSafe integration's login.
+After you update, Home Assistant asks you to sign in to SimpliSafe once
+(Settings → Devices & services shows "Reconfigure" on SimpliSafe Legacy
+Cameras). Your options and saved pictures stay the same, and so do the camera
+and event picture entities. The entities move from the built-in integration's
+camera devices to new devices of this integration, so set their area again if
+you had one.
 
 ## Remove
 
 1. Go to Settings → Devices & services → SimpliSafe Legacy Cameras. Select
    the three dots, then Delete. The camera entities and the event picture
-   entities go away. The built-in SimpliSafe integration and its devices stay.
+   entities, and the camera devices, go away. The built-in SimpliSafe
+   integration, if you use it, is not affected.
 2. Remove a timeline card from your dashboards. Without the integration, the
    card shows an error.
 3. Uninstall the files. In the Marketplace, open SimpliSafe Legacy Cameras and
@@ -203,9 +223,9 @@ For a bug report, download the diagnostics of this integration: on the page of
 the integration, open the menu (⋮) and select "Download diagnostics". They do
 not include camera IDs, serial numbers, names, or tokens.
 
-If a Home Assistant update changes the built-in SimpliSafe integration in a
-way this integration cannot read, the cameras are skipped and a repair shows
-in Settings → System → Repairs.
+If SimpliSafe refuses the saved login, Home Assistant asks you to sign in
+again. If SimpliSafe cannot be reached at startup, Home Assistant tries again
+later.
 
 This integration never logs your SimpliSafe token or the local stream URL.
 The stream logs of Home Assistant hide the token of the local URL. Other logs,

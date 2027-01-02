@@ -41,11 +41,12 @@ from .simplisafe import (
     Target,
     async_find_legacy_cameras,
     async_find_target,
+    async_get_hub,
 )
 from .view import StreamRegistry
 
-# Nothing here polls SimpliSafe: state comes from the built-in integration
-# and the stream is opened on demand, so updates need no limit.
+# Entities do not poll: state comes from the integration's coordinator and
+# the stream is opened on demand, so updates need no limit.
 PARALLEL_UPDATES = 0
 
 _HOME_STATES = {SystemStates.HOME, SystemStates.HOME_COUNT}
@@ -92,7 +93,8 @@ async def async_setup_entry(
     """Add a camera entity for every legacy SimpliSafe camera."""
     registry: StreamRegistry = hass.data[DOMAIN].streams
     cameras = [
-        SimpliSafeLegacyCamera(registry, ref) for ref in async_find_legacy_cameras(hass)
+        SimpliSafeLegacyCamera(hass, registry, ref)
+        for ref in async_find_legacy_cameras(hass)
     ]
     # Each camera gets its stream token before it is added, because the
     # camera base class asks stream_source() for a WebRTC provider while it
@@ -120,6 +122,7 @@ class SimpliSafeLegacyCamera(Camera):
 
     def __init__(
         self,
+        hass: HomeAssistant,
         registry: StreamRegistry,
         ref: CameraRef,
     ) -> None:
@@ -127,12 +130,12 @@ class SimpliSafeLegacyCamera(Camera):
         super().__init__()
         self._registry = registry
         self._ref = ref
-        self._source_entry_id = ref.source_entry_id
         self._camera_id = ref.camera_id
         self._token: str | None = None
         self._last_available: bool | None = None
         self._attr_unique_id = f"{ref.camera_id}{CAMERA_UNIQUE_ID_SUFFIX}"
-        self.device_entry = ref.device
+        if (hub := async_get_hub(hass)) is not None:
+            self._attr_device_info = hub.device_info(ref)
 
         self._snapshot: bytes | None = None
         self._snapshot_at = 0.0
@@ -146,11 +149,11 @@ class SimpliSafeLegacyCamera(Camera):
 
     def _log_name(self) -> str:
         """Return the name used for this camera in log messages."""
-        return self.entity_id or f"the camera on {self._ref.device.name or 'a device'}"
+        return self.entity_id or "a SimpliSafe camera"
 
     @callback
     def _async_target(self) -> Target | None:
-        """Look up the login and camera from the built-in integration."""
+        """Look up the login and camera."""
         return async_find_target(self.hass, self._ref)
 
     @property
@@ -175,7 +178,7 @@ class SimpliSafeLegacyCamera(Camera):
             self._token = None
 
     async def async_added_to_hass(self) -> None:
-        """Follow the built-in integration's updates."""
+        """Follow the account's updates."""
         await super().async_added_to_hass()
         self._last_available = self.available
         if self._token is None:
@@ -184,11 +187,9 @@ class SimpliSafeLegacyCamera(Camera):
             self.async_issue_token()
             await self.async_refresh_providers(write_state=False)
 
-        entry = self.hass.config_entries.async_get_entry(self._source_entry_id)
-        coordinator = getattr(getattr(entry, "runtime_data", None), "coordinator", None)
-        if coordinator is not None:
+        if (hub := async_get_hub(self.hass)) is not None:
             self.async_on_remove(
-                coordinator.async_add_listener(self._async_handle_update)
+                hub.coordinator.async_add_listener(self._async_handle_update)
             )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -213,9 +214,17 @@ class SimpliSafeLegacyCamera(Camera):
                     "back online" if available else "offline or not available",
                 )
             self._last_available = available
-            # async_refresh_providers also writes the state.
-            self.hass.async_create_task(self.async_refresh_providers())
+            self.hass.async_create_task(self._async_refresh_and_write())
             return
+        self.async_write_ha_state()
+
+    async def _async_refresh_and_write(self) -> None:
+        """Re-pick the provider, then write the state.
+
+        async_refresh_providers writes the state only when the provider
+        changes, which it does not when there is no WebRTC provider at all.
+        """
+        await self.async_refresh_providers(write_state=False)
         self.async_write_ha_state()
 
     def _local_base_url(self) -> str:

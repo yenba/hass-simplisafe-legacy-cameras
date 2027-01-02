@@ -6,16 +6,17 @@ rules:
   appropriate-polling:
     status: done
     comment: >-
-      Nothing polls SimpliSafe. Camera state comes from the built-in SimpliSafe
-      integration, live view opens on demand, and event pictures are fetched
-      when SimpliSafe reports an event.
+      Systems are refreshed every 30 seconds for camera status and alarm state,
+      the interval the built-in SimpliSafe integration uses. Live view opens on
+      demand, and event pictures are fetched when the websocket reports an
+      event.
   brands: done
   common-modules: done
   config-flow-test-coverage: done
   config-flow: done
   dependency-transparency:
     status: done
-    comment: No requirements of its own; it uses the built-in integration's simplipy.
+    comment: simplisafe-python, the library the built-in SimpliSafe integration also uses.
   docs-actions:
     status: exempt
     comment: The integration registers no actions.
@@ -28,13 +29,8 @@ rules:
   runtime-data: done
   test-before-configure:
     status: done
-    comment: The config flow stops unless the built-in SimpliSafe integration is set up.
-  test-before-setup:
-    status: exempt
-    comment: >-
-      There is no connection of its own to test. The login belongs to the
-      built-in SimpliSafe integration; this entry reloads when that one loads
-      or reloads.
+    comment: The config flow signs in to SimpliSafe before it creates the entry.
+  test-before-setup: done
   unique-config-entry: done
 
   # Silver
@@ -50,17 +46,13 @@ rules:
   integration-owner: done
   log-when-unavailable: done
   parallel-updates: done
-  reauthentication-flow:
-    status: exempt
-    comment: The login belongs to the built-in SimpliSafe integration, which handles reauthentication.
+  reauthentication-flow: done
   test-coverage:
     status: todo
-    comment: 93% line coverage on 2026-12-16; the rule asks for more than 95%.
+    comment: 95% line coverage on 2026-12-29; the rule asks for more than 95%.
 
   # Gold
-  devices:
-    status: done
-    comment: Entities are added to the devices the built-in SimpliSafe integration made.
+  devices: done
   diagnostics: done
   discovery:
     status: exempt
@@ -76,8 +68,8 @@ rules:
   docs-troubleshooting: done
   docs-use-cases: todo
   dynamic-devices:
-    status: done
-    comment: The entry reloads when the built-in integration's data changes, which adds new cameras.
+    status: todo
+    comment: Cameras added to the account appear after the entry is reloaded.
   entity-category:
     status: exempt
     comment: Cameras and event pictures are primary entities.
@@ -95,8 +87,8 @@ rules:
     comment: Setup has no settings to change; the days to keep pictures are an option.
   repair-issues: done
   stale-devices:
-    status: exempt
-    comment: Devices belong to the built-in SimpliSafe integration.
+    status: done
+    comment: A camera's device can be deleted once the camera is gone from the account.
 
   # Platinum
   async-dependency: done

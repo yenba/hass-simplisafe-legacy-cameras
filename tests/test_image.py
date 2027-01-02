@@ -19,7 +19,7 @@ from pytest_homeassistant.test_util.aiohttp import (
 from simplipy.device import DeviceTypes
 from simplipy.websocket import WebsocketEvent, websocket_event_from_payload
 
-from custom_components.simplisafe_legacy_cameras.const import SIMPLISAFE_EVENT_TOPIC
+from custom_components.simplisafe_legacy_cameras.const import EVENT_TOPIC
 from custom_components.simplisafe_legacy_cameras.image import (
     SimpliSafeEventPicture,
     is_simplisafe_url,
@@ -97,7 +97,7 @@ def _entity(hass: HomeAssistant, entity_id: str) -> SimpliSafeEventPicture:
 
 
 async def _send(hass: HomeAssistant, event: WebsocketEvent) -> None:
-    async_dispatcher_send(hass, SIMPLISAFE_EVENT_TOPIC.format(SYSTEM_ID), event)
+    async_dispatcher_send(hass, EVENT_TOPIC.format(SYSTEM_ID), event)
     await hass.async_block_till_done(wait_background_tasks=True)
 
 

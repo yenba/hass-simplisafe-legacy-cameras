@@ -21,6 +21,9 @@ Only the newest release gets fixes.
 
 ## What the integration protects
 
+- The integration's SimpliSafe refresh token is kept in Home Assistant's
+  config entry storage, as the built-in SimpliSafe integration keeps its own.
+  It is never logged or put in diagnostics.
 - The SimpliSafe token is sent only to HTTPS SimpliSafe hosts. Redirects to
   other hosts are refused.
 - The local stream URL answers only requests from the same machine that do

@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.3.0 - not released yet
+## 0.3.0 - 2027-01-02
+
+Breaking:
+
+- The integration now signs in to SimpliSafe with its own login, through
+  simplisafe-python, instead of borrowing the built-in SimpliSafe
+  integration's login, data and devices (HACS review). After the update,
+  Home Assistant asks you to sign in once. Options, saved pictures and entity
+  IDs stay; the entities move to new camera devices of this integration.
+- The built-in SimpliSafe integration is no longer needed.
 
 Security:
 
@@ -34,8 +43,11 @@ Fixes:
 New:
 
 - Diagnostics, without camera IDs, serial numbers, names or tokens.
-- A repair shows when the built-in SimpliSafe integration's data changes.
+- Reauthentication when SimpliSafe refuses the saved login.
+- The device of a camera that is gone from the account can be deleted.
 - Log lines when a camera goes offline and comes back.
+- A camera's state updates when it goes offline or comes back, also when no
+  WebRTC provider is set up.
 - Event pictures need one request instead of two once the wide picture is
   known to work.
 - The timeline card's picture viewer works with the keyboard and links to the

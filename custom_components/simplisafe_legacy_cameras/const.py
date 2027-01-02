@@ -9,9 +9,19 @@ LOGGER = logging.getLogger(__package__)
 
 DOMAIN: Final = "simplisafe_legacy_cameras"
 
-# The built-in Home Assistant integration that owns the SimpliSafe login,
-# the systems and the camera devices.
-SIMPLISAFE_DOMAIN: Final = "simplisafe"
+# How often the systems are refreshed for camera status and alarm state,
+# the same interval Home Assistant's built-in SimpliSafe integration uses.
+UPDATE_INTERVAL_SECONDS: Final = 30
+
+# After a websocket error, reconnect this many times, waiting 5, 10 and 20 s.
+WEBSOCKET_RETRIES: Final = 3
+WEBSOCKET_RETRY_DELAY_SECONDS: Final = 5
+
+# Where the setup form explains how to get a SimpliSafe authorization code.
+AUTH_CODE_DOCS_URL: Final = (
+    "https://www.home-assistant.io/integrations/simplisafe"
+    "#getting-an-authorization-code"
+)
 
 # Cameras report how they stream in camera_settings.admin.webRTCProvider.
 # A missing value or "simplisafe" means the legacy FLV/MJPEG media server,
@@ -44,9 +54,9 @@ STREAM_VIEW_URL: Final = f"/api/{DOMAIN}/stream"
 # Home Assistant hides this query parameter when it logs a stream's URL.
 STREAM_QUERY_KEY: Final = "auth"
 
-# The built-in integration sends each SimpliSafe event to this dispatcher
-# topic, one per system (DISPATCHER_TOPIC_WEBSOCKET_EVENT in its const.py).
-SIMPLISAFE_EVENT_TOPIC: Final = "simplisafe_websocket_event_{0}"
+# Each SimpliSafe websocket event is sent to this dispatcher topic, one per
+# system.
+EVENT_TOPIC: Final = f"{DOMAIN}_event_{{0}}"
 
 # SimpliSafe is still saving an event's picture when the event arrives, so the
 # download is tried after each of these waits, in seconds. On a doorbell the

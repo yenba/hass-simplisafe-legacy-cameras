@@ -33,15 +33,20 @@ from homeassistant.util import dt as dt_util
 from .const import (
     DEFAULT_WIDTH,
     EVENT_PICTURE_RETRY_DELAYS,
+    EVENT_TOPIC,
     FAILURE_BACKOFF_SECONDS,
     LOGGER,
     SIGNAL_PICTURE_SAVED,
-    SIMPLISAFE_EVENT_TOPIC,
     SNAPSHOT_MAX_BYTES,
 )
 from .data import async_get_archive
 from .media import SNAPSHOT_TIMEOUT, MediaError, async_open_media, is_simplisafe_url
-from .simplisafe import CameraRef, async_find_legacy_cameras, async_find_target
+from .simplisafe import (
+    CameraRef,
+    async_find_legacy_cameras,
+    async_find_target,
+    async_get_hub,
+)
 
 # Pictures are fetched when SimpliSafe reports an event, not by polling, so
 # updates need no limit.
@@ -195,7 +200,8 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
         self._kind = kind
         self._attr_translation_key = kind.key
         self._attr_unique_id = f"{ref.camera_id}-{kind.key}"
-        self.device_entry = ref.device
+        if (hub := async_get_hub(hass)) is not None:
+            self._attr_device_info = hub.device_info(ref)
 
         self._url: str | None = None
         self._image: bytes | None = None
@@ -213,7 +219,7 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
 
     @property
     def available(self) -> bool:
-        """Return whether the built-in integration is loaded."""
+        """Return whether the camera is still on the account."""
         return super().available and async_find_target(self.hass, self._ref) is not None
 
     @property
@@ -233,7 +239,7 @@ class SimpliSafeEventPicture(ImageEntity, RestoreEntity):
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
-                SIMPLISAFE_EVENT_TOPIC.format(self._ref.system_id),
+                EVENT_TOPIC.format(self._ref.system_id),
                 self._async_on_event,
             )
         )

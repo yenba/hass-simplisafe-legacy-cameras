@@ -84,9 +84,9 @@ async def _async_refresh_token(api: API) -> None:
     """Let simplipy refresh its access token the way it normally does.
 
     A request through simplipy's own wrapper handles a 401 by refreshing the
-    token, with its own lock and rate window, and saves the new refresh token
-    through the built-in integration's callbacks. That keeps a single owner of
-    the login and avoids calling private simplipy methods.
+    token, with its own lock and rate window, and the new refresh token is
+    saved through this integration's refresh token callback. That avoids
+    calling private simplipy methods.
     """
     try:
         await api.async_request("get", "api/authCheck")

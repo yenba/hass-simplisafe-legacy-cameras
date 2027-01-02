@@ -28,10 +28,7 @@ from custom_components.simplisafe_legacy_cameras.camera import (
     SimpliSafeLegacyCamera,
     shutter_is_closed,
 )
-from custom_components.simplisafe_legacy_cameras.const import (
-    DOMAIN,
-    SIMPLISAFE_DOMAIN,
-)
+from custom_components.simplisafe_legacy_cameras.const import DOMAIN
 from custom_components.simplisafe_legacy_cameras.relay import Subscriber
 from custom_components.simplisafe_legacy_cameras.view import LegacyCameraStreamView
 from homeassistant.components.camera import (
@@ -40,14 +37,9 @@ from homeassistant.components.camera import (
     async_register_webrtc_provider,
 )
 from homeassistant.components.stream import redact_credentials
-from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import (
-    device_registry as dr,
-    entity_registry as er,
-    issue_registry as ir,
-)
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
 from . import flv
@@ -105,7 +97,6 @@ async def test_only_legacy_cameras_get_entities(
     hass: HomeAssistant,
     http: None,
     setup_integration: MockConfigEntry,
-    simplisafe_entry: MockConfigEntry,
 ) -> None:
     """Cameras on WebRTC providers are skipped."""
     registry = er.async_get(hass)
@@ -118,15 +109,22 @@ async def test_only_legacy_cameras_get_entities(
         is None
     )
 
-    # The entity sits on the device the built-in integration made, and no
-    # device of our own is created.
+    # The entity sits on a device of this integration's own, and only the
+    # legacy camera gets one.
     device_registry = dr.async_get(hass)
-    device = device_registry.async_get(entries[0].device_id)
+    device = device_registry.async_get(cameras[0].device_id)
     assert device is not None
-    assert (SIMPLISAFE_DOMAIN, LEGACY_UUID) in device.identifiers
-    assert device.config_entry_id == simplisafe_entry.entry_id
-    assert not dr.async_entries_for_config_entry(
-        device_registry, setup_integration.entry_id
+    assert device.identifiers == {(DOMAIN, LEGACY_UUID)}
+    assert device.config_entry_id == setup_integration.entry_id
+    assert device.name == "Front Door"
+    assert device.manufacturer == "SimpliSafe"
+    assert (
+        len(
+            dr.async_entries_for_config_entry(
+                device_registry, setup_integration.entry_id
+            )
+        )
+        == 1
     )
     state = hass.states.get(ENTITY_ID)
     assert state is not None
@@ -467,25 +465,25 @@ def test_shutter_rules(
     assert shutter_is_closed(camera, state) is closed
 
 
-async def test_reloads_when_simplisafe_reloads(
+async def test_update_follows_camera_status(
     hass: HomeAssistant,
     http: None,
     setup_integration: MockConfigEntry,
-    simplisafe_entry: MockConfigEntry,
-    cameras: list[dict[str, Any]],
+    simplisafe: FakeSimpliSafe,
 ) -> None:
-    """New data from the built-in integration rebuilds the entities."""
-    assert setup_integration.state is ConfigEntryState.LOADED
-    simplisafe_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    """Each update refreshes the systems; an offline camera is unavailable."""
+    coordinator = setup_integration.runtime_data.hub.coordinator
+    simplisafe.system.camera_data[LEGACY_UUID]["status"] = "offline"
+    await coordinator.async_refresh()
     await hass.async_block_till_done()
+    simplisafe.system.async_update.assert_awaited_with(cached=False)
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     assert state.state == STATE_UNAVAILABLE
 
-    simplisafe_entry.runtime_data = FakeSimpliSafe(cameras)
-    simplisafe_entry.mock_state(hass, ConfigEntryState.LOADED)
+    simplisafe.system.camera_data[LEGACY_UUID]["status"] = "online"
+    await coordinator.async_refresh()
     await hass.async_block_till_done()
-    assert setup_integration.state is ConfigEntryState.LOADED
     state = hass.states.get(ENTITY_ID)
     assert state is not None
     assert state.state != STATE_UNAVAILABLE
@@ -501,13 +499,12 @@ async def test_unload(
     data: DomainData = hass.data[DOMAIN]
     assert data.streams.get(token) is None
     assert data.streams._cameras == {}
-    assert SIMPLISAFE_DOMAIN in hass.config.components
 
 
 async def test_disabled_camera_token_is_removed_on_unload(
     hass: HomeAssistant,
     http: None,
-    simplisafe_entry: MockConfigEntry,
+    simplisafe_entry: MagicMock,
     entity_registry: er.EntityRegistry,
 ) -> None:
     """A camera that is never added still has its token removed."""
@@ -581,8 +578,7 @@ async def test_webrtc_provider_after_coming_online(
     assert entity.webrtc_provider is None
 
     simplisafe.system.camera_data[LEGACY_UUID]["status"] = "online"
-    listener = simplisafe.coordinator.async_add_listener.call_args.args[0]
-    listener()
+    setup_integration.runtime_data.hub.coordinator.async_update_listeners()
     await hass.async_block_till_done()
     assert entity.webrtc_provider is webrtc_provider
     state = hass.states.get(ENTITY_ID)
@@ -608,27 +604,3 @@ async def test_diagnostics_leave_out_identifiers(
     assert camera["provider"] == "simplisafe"
     assert camera["entity"]["available"] is True
     assert camera["entity"]["stream_open"] is False
-
-
-async def test_repair_issue_when_simplisafe_data_changes(
-    hass: HomeAssistant,
-    http: None,
-    simplisafe_entry: MockConfigEntry,
-    simplisafe: FakeSimpliSafe,
-    issue_registry: ir.IssueRegistry,
-) -> None:
-    """A change in the built-in integration's data shows a repair (IMP-04)."""
-    simplisafe._api = None
-    entry = await async_setup_this_integration(hass)
-    assert hass.states.get(ENTITY_ID) is None
-    issue = issue_registry.async_get_issue(DOMAIN, "simplisafe_data_changed")
-    assert issue is not None
-    assert issue.translation_placeholders == {
-        "issues_url": "https://github.com/yenba/hass-simplisafe-legacy-cameras/issues"
-    }
-
-    simplisafe._api = FakeSimpliSafe([])._api
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    assert issue_registry.async_get_issue(DOMAIN, "simplisafe_data_changed") is None
-    assert hass.states.get(ENTITY_ID) is not None
